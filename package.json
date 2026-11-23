@@ -1,0 +1,31 @@
+{
+  "name": "dsh-intake",
+  "version": "0.1.0",
+  "description": "Read documents, extract text, and transcribe audio with DeepSeek.",
+  "license": "MIT",
+  "author": "Kaczev",
+  "homepage": "https://github.com/Kaczev/dsh-intake#readme",
+  "repository": { "type": "git", "url": "git+https://github.com/Kaczev/dsh-intake.git" },
+  "bugs": { "url": "https://github.com/Kaczev/dsh-intake/issues" },
+  "keywords": ["dsh", "deepseek-harness", "intake"],
+  "publishConfig": { "access": "public", "registry": "https://registry.npmjs.org" },
+  "type": "module",
+  "engines": { "dsh": ">=0.2.2-rc.5", "node": ">=22.19" },
+  "exports": {
+    ".": "./src/index.js",
+    "./client": "./client.js",
+    "./icon": "./assets/icon.svg",
+    "./locale/*.json": "./locale/*.json",
+    "./package.json": "./package.json"
+  },
+  "files": ["src", "client.js", "assets/icon.svg", "locale", "cordis.patch.yml", "README.md", "LICENSE"],
+  "scripts": { "test": "node --test" },
+  "dependencies": {
+    "@deepseek-ai/dsh-tools": "0.2.2-rc.5",
+    "@deepseek-ai/schemastery": "~3.19.0"
+  },
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": { "platform": "web", "immediately": true, "inject": ["@deepseek-ai/dsh-api-remotes", "@deepseek-ai/dsh-client-locale", "@deepseek-ai/dsh-client-ui-settings", "@deepseek-ai/dsh-client-ui-plugin-manager"] }
+  }
+}

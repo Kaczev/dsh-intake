@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>听读 · 设置预览</title>
+<style>
+:root { color-scheme:dark light; --bg:#171719; --fg:#efeff0; --sub:#b4b4ba; --field:#303033; --border:#55555c; --accent:#82a6ff; --on:#3264d3; }
+@media(prefers-color-scheme:light) { :root { --bg:#fff; --fg:#21222a; --sub:#585a64; --field:#f5f5f7; --border:#c0c1c7; --accent:#345bbc; --on:#3667d7; } }
+*,*::before,*::after { box-sizing:border-box; }
+body { margin:0; padding:24px; background:var(--bg); color:var(--fg); font:14px/1.5 system-ui,sans-serif; }
+main { max-width:780px; margin:auto; }
+.icon { width:48px; height:48px; display:grid; place-items:center; border:1px solid var(--border); border-radius:12px; }
+h1 { margin:16px 0 4px; font-size:24px; }
+p { margin:4px 0 0; color:var(--sub); overflow-wrap:anywhere; }
+.preview { margin:12px 0 24px; font-size:13px; }
+.tool + .tool { margin-top:12px; padding-top:12px; border-top:1px solid var(--border); }
+.row { display:flex; justify-content:space-between; align-items:center; min-height:36px; gap:16px; font-weight:500; }
+summary { min-height:36px; align-content:center; cursor:pointer; }
+summary span { margin-inline-start:8px; font-size:12px; color:var(--sub); overflow-wrap:anywhere; }
+form,.connection-key { margin-top:12px; }
+input:not([type=checkbox]),select { display:block; width:100%; padding:8px 12px; min-height:36px; margin-top:8px; border:1px solid var(--border); border-radius:8px; background:var(--field); color:inherit; font:inherit; }
+.custom { margin-top:12px; }
+button { padding:5px 14px; min-height:36px; margin:12px 6px 0 0; border:1px solid transparent; border-radius:8px; color:var(--bg); background:var(--fg); font:inherit; }
+.secondary { background:transparent; color:var(--fg); border-color:var(--border); }
+button:disabled,input:disabled { opacity:.4; }
+:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+input[type=checkbox] { appearance:none; flex:none; margin:0; display:flex; align-items:center; width:36px; height:20px; padding:2px; border-radius:999px; background:var(--border); }
+input[type=checkbox]:checked { background:var(--on); }
+input[type=checkbox]::before { content:""; display:block; height:16px; width:16px; border-radius:50%; background:#fff; }
+input[type=checkbox]:checked::before { transform:translateX(16px); }
+</style>
+</head>
+<body>
+<main>
+  <div class="icon"><img src="../assets/icon.svg" width="36" height="36" alt=""></div>
+  <h1>听读</h1>
+  <p class="preview">交互预览 · 不联网，不记录密钥。请勿输入真实密钥。</p>
+  <div id="tools"></div>
+</main>
+<template id="tool">
+  <section class="tool">
+    <div class="row"><label class="title"></label><input class="enabled" type="checkbox" role="switch" checked></div>
+    <p class="hint"></p>
+    <details>
+      <summary>API 连接<span class="address"></span></summary>
+      <form class="settings" novalidate>
+        <label class="provider-label">API 提供方</label>
+        <select class="provider"><option value="inherit">沿用默认设置</option><option value="official">DeepSeek 官方 API</option><option value="custom">自定义 API 地址</option></select>
+        <p class="destination"></p>
+        <div class="custom" hidden><label class="base-label">API 基础地址</label><input class="base" type="text" inputmode="url" placeholder="https://gateway.example.com"><p class="error" role="status"></p></div>
+      </form>
+      <p class="lock" role="status" hidden>请先保存地址，再编辑密钥。</p>
+      <div class="connection-key">
+        <label class="key-label">API Key</label><input class="key" type="password" placeholder="输入示例 API Key" autocomplete="new-password">
+        <p class="key-status" role="status"></p>
+        <button class="key-save secondary" type="button" disabled>保存密钥</button><button type="button" class="key-remove secondary" hidden>移除已保存的密钥</button>
+      </div>
+    </details>
+    <button class="save" type="submit" hidden>保存</button>
+  </section>
+</template>
+<script>
+const official = 'https://api.deepseek.com';
+const tools = [
+  { id:'audio', name:'音频转写', hint:'允许模型转写音频文件。', disclosure:'请使用可信且兼容 DeepSeek ASR 的网关，音频和密钥会发送至该地址。' },
+  { id:'document', name:'文档读取', hint:'允许模型提取文字或结合图文回答问题。', disclosure:'文件和密钥会发送至该地址，图文问答还会发送问题及相关上下文。' },
+];
+function normalize(raw) {
+  const text = raw.trim();
+  if (!/^https?:\/\/[^/]/i.test(text) || /[\s\\?#\x00-\x1f\x7f]/.test(text) || text.split('/')[2].includes('@')) return null;
+  try {
+    const url = new URL(text);
+    if (url.protocol !== 'https:' && !(url.protocol === 'http:' && ['localhost','127.0.0.1','[::1]'].includes(url.hostname))) return null;
+    const path = url.pathname.replace(/\/+$/, '');
+    if (/\/(?:anthropic(?:\/v1)?|v1|files|(?:v1\/)?(?:chat\/completions|messages|tools\/(?:asr|ocr)))$/i.test(path)) return null;
+    return url.origin + path;
+  } catch { return null; }
+}
+for (const tool of tools) {
+  const section = document.querySelector('#tool').content.firstElementChild.cloneNode(true);
+  const get = name => section.querySelector('.' + name);
+  const enabled = get('enabled'), provider = get('provider'), input = get('base'), key = get('key');
+  let savedMode = 'inherit', savedBase = official, savedEnabled = true;
+  const demoKeys = new Set();
+  get('title').textContent = tool.name;
+  get('hint').textContent = tool.hint;
+  section.querySelector('summary').setAttribute('aria-label', `${tool.name} API 连接`);
+  for (const [field, label] of [['enabled','title'],['provider','provider-label'],['base','base-label'],['key','key-label']]) {
+    get(field).id = `${tool.id}-${field}`; get(label).htmlFor = get(field).id;
+  }
+  get('settings').id = `${tool.id}-settings`; get('save').setAttribute('form', get('settings').id);
+  const candidate = () => provider.value === 'custom' ? normalize(input.value) : official;
+  function render() {
+    const custom = provider.value === 'custom', base = candidate();
+    const invalid = custom && (!base || base === official);
+    const changed = provider.value !== savedMode || (!invalid && savedBase !== base);
+    get('address').textContent = savedBase;
+    get('custom').hidden = !custom;
+    get('destination').textContent = custom ? tool.disclosure : '仅在调用工具时发送文件。';
+    input.setAttribute('aria-invalid', String(invalid));
+    get('error').textContent = invalid ? '请输入有效的 API 基础地址，不含登录信息、查询参数、片段或 /v1 等接口后缀。' : '';
+    get('save').hidden = !(changed || enabled.checked !== savedEnabled);
+    get('save').disabled = invalid;
+    get('lock').hidden = !changed;
+    get('connection-key').hidden = changed;
+    if (changed) key.value = '';
+    get('key-status').textContent = demoKeys.has(savedBase) ? '此工具已配置示例密钥。' : '此工具尚未设置示例密钥。';
+    get('key-save').disabled = !key.value.trim();
+    get('key-remove').hidden = !demoKeys.has(savedBase);
+  }
+  section.addEventListener('input', render);
+  get('settings').addEventListener('submit', event => {
+    event.preventDefault(); const base = candidate();
+    if (!base || (provider.value === 'custom' && base === official)) return;
+    savedMode = provider.value; savedBase = base; savedEnabled = enabled.checked; render();
+  });
+  get('key-save').addEventListener('click', () => { if (key.value.trim()) demoKeys.add(savedBase); key.value = ''; render(); });
+  get('key-remove').addEventListener('click', () => { demoKeys.delete(savedBase); render(); });
+  document.querySelector('#tools').append(section); render();
+}
+</script>
+</body>
+</html>
