@@ -1,6 +1,6 @@
 {
   "name": "dsh-intake",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Read documents, extract text, and transcribe audio with DeepSeek.",
   "license": "MIT",
   "author": "Kaczev",

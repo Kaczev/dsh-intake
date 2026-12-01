@@ -29,15 +29,30 @@ export function registerIntake(ctx, config, defineTool, { request } = {}) {
     if (!bytes.length) throw new Error('The input file is empty.');
     return { bytes, name };
   };
-  const add = (key, spec) => ctx.effect(() => ctx.tools.register(defineTool({
-    ...spec,
-    output: result,
-    async execute(args, exec) {
-      if (!enabled(key)) throw new Error('This tool is disabled in Intake settings.');
-      exec.signal.throwIfAborted();
-      return spec.execute(args, exec);
-    },
-  }), { when: () => enabled(key) }));
+  const add = (key, spec, omitEmpty = []) => ctx.effect(() => {
+    const tool = defineTool({
+      ...spec,
+      output: result,
+      async execute(args, exec) {
+        if (!enabled(key)) throw new Error('This tool is disabled in Intake settings.');
+        exec.signal.throwIfAborted();
+        return spec.execute(args, exec);
+      },
+    });
+    if (!omitEmpty.length) return ctx.tools.register(tool, { when: () => enabled(key) });
+    // Normalize before SDK validation without widening the advertised schema.
+    return ctx.tools.register({
+      ...tool,
+      execute(args, exec) {
+        const empty = omitEmpty.filter(field => args?.[field] === '');
+        if (empty.length) {
+          args = { ...args };
+          for (const field of empty) delete args[field];
+        }
+        return tool.execute(args, exec);
+      },
+    }, { when: () => enabled(key) });
+  });
 
   add('audioEnabled', {
     name: 'intake_transcribe_audio',
@@ -109,5 +124,5 @@ export function registerIntake(ctx, config, defineTool, { request } = {}) {
       }
       return `${status}\n\n${text.slice(0, PREVIEW)}${text.length > PREVIEW ? '\n\n[Preview truncated locally. Supply output_path if you need an export; another OCR call may be billed.]' : ''}`;
     },
-  });
+  }, ['mode', 'question', 'output_path']);
 }

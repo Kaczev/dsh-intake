@@ -81,7 +81,7 @@ test('ASR sends a typed multipart audio file, returns duration, rejects non-audi
 
 test('OCR defaults to text, sorts pages, preserves recognized content and marks partial pages', async () => {
   const f = fixture({ replies: [ocr(page(1, '第二页', 'length'), page(0, '<｜ref｜>标题<｜/ref｜><｜box｜>[[0,0,10,10]]<｜/box｜>'))] });
-  const text = await f.run(f.doc, { path: 'report.pdf' });
+  const text = await f.run(f.doc, { path: 'report.pdf', mode: '', output_path: '', question: '' });
   assert.match(text, /Incomplete OCR on page\(s\): 2\.[\s\S]*Page 1[\s\S]*标题[\s\S]*Page 2[\s\S]*第二页/);
   assert.doesNotMatch(text, /ref｜|box｜/);
   assert.deepEqual(f.requests.map(r => r.url), ['/v1/tools/ocr']);
@@ -94,7 +94,8 @@ test('OCR exports full text without overwriting, and rejects invalid or unwritab
   for (const [path, reason] of [['existing.md', /already exists/], ['/other/out.md', /writable workspace/], ['out.pdf', /Use a .md or .txt/]]) {
     await assert.rejects(f.run(f.doc, { path: 'doc.pdf', output_path: path }), reason);
   }
-  await assert.rejects(f.run(f.doc, { path: 'doc.pdf', mode: 'visual_qa' }), /nonblank question/);
+  await assert.rejects(f.run(f.doc, { path: 'doc.pdf', mode: ' ' }), /mode/);
+  await assert.rejects(f.run(f.doc, { path: 'doc.pdf', mode: 'visual_qa', question: '' }), /nonblank question/);
   await assert.rejects(f.run(f.doc, { path: 'doc.pdf', question: 'Surplus' }), /Omit question/);
   const readonly = fixture({ policy: { mode: 'read-only' } });
   await assert.rejects(readonly.run(readonly.doc, { path: 'doc.pdf', output_path: 'out.txt' }), /does not permit/);
