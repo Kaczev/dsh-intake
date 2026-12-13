@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import test from 'node:test';
 import { defineTool } from '@deepseek-ai/dsh-tools';
-import { Config } from '../src/index.js';
+import { NativeToolRegistry, ToolStep } from '@deepseek-ai/dsh-tools/pipeline';
+import { apply, Config } from '../src/index.js';
 import { createServer } from 'node:http';
 import { audioType, createDeepSeekIntake } from '../src/deepseek.js';
 import { registerIntake } from '../src/tools.js';
@@ -12,11 +14,17 @@ const signal = new AbortController().signal;
 const config = () => ({ audioEnabled: { get: () => true }, documentEnabled: { get: () => true } });
 const reply = body => Response.json(body);
 
+function host(live = []) {
+  return Object.assign(new EventEmitter(), {
+    fiber: { entry: { id: 'include:dsh-intake', options: { id: 'dsh-intake' } } },
+    agents: { list: () => live.slice() },
+    tools: new NativeToolRegistry(),
+  });
+}
+
 function fixture({ cfg = config(), replies = [], policy = { mode: 'workspace-write', workspaceRoot: '/work' }, existing, bytes, keys = { DEEPSEEK_API_KEY: 'fixture-key' } } = {}) {
-  const definitions = new Map(), requests = [], writes = [], reads = [], refs = [];
-  registerIntake({
-    effect: fn => fn(),
-    tools: { register: (tool, options) => definitions.set(tool.name, { tool, options }) },
+  const requests = [], writes = [], reads = [], refs = [];
+  const ctx = Object.assign(host(), {
     workingDirectory: { defaultDirectory: '/work' },
     sandboxPolicy: { resolve: () => policy },
     credentials: { resolve: async ref => { refs.push(ref); return keys[ref] ? { value: keys[ref] } : undefined; } },
@@ -28,40 +36,76 @@ function fixture({ cfg = config(), replies = [], policy = { mode: 'workspace-wri
       processPath: path => path,
       writeText: async (...args) => writes.push(args),
     },
-  }, cfg, defineTool, { request: async (url, init) => {
+  });
+  registerIntake(ctx, cfg, defineTool, { request: async (url, init) => {
     requests.push({ url: new URL(url).pathname, fullUrl: url, ...init });
     const next = replies.shift();
     assert.ok(next, `unexpected request ${url}`);
     return typeof next === 'function' ? next(init) : next;
   } });
-  const audio = definitions.get('intake_transcribe_audio');
-  const doc = definitions.get('intake_read_document');
-  return { definitions, audio, doc, requests, reads, writes, refs, run: (tool, args, s = signal) => tool.tool.execute(args, { signal: s }) };
+  const audio = ctx.tools.get('intake_transcribe_audio');
+  const doc = ctx.tools.get('intake_read_document');
+  return { audio, doc, requests, reads, writes, refs, run: (tool, args, s = signal) => tool.execute(args, { signal: s }) };
 }
 
 const page = (index, text, finish_reason = 'stop') => ({ index, text, finish_reason });
 const ocr = (...pages) => new Response('\n\n' + JSON.stringify({ pages, page_count: pages.length }));
 
-test('real tool definitions register just two English tools and enforce both live switches', async () => {
+test('model steps see only enabled tools for existing, new and resumed agents', () => {
+  const existing = {}, created = {}, resumed = {};
+  const live = [existing];
+  const ctx = host(live);
+  const audio = 'intake_transcribe_audio', doc = 'intake_read_document';
+  const names = agent => ToolStep.capture(ctx.tools, agent).declarations.map(tool => tool.name);
+  const flags = { audioEnabled: false, documentEnabled: true };
+  let revision = 0;
+  const update = changes => {
+    Object.assign(flags, changes);
+    ctx.emit('settings/document-updated', 'dsh-intake', ++revision);
+  };
+  apply(ctx, { audioEnabled: { get: () => flags.audioEnabled }, documentEnabled: { get: () => flags.documentEnabled } });
+  assert.deepEqual(names(existing), [doc]);
+  assert.equal(ctx.tools.get(audio, existing), undefined);
+  assert.deepEqual(names(created), []);
+  live.push(created);
+  ctx.emit('agent/created', { agent: created, source: 'startup' });
+  assert.deepEqual(names(created), [doc]);
+
+  const previous = ToolStep.capture(ctx.tools, existing);
+  flags.audioEnabled = true;
+  ctx.emit('settings/document-updated', 'another-plugin', 1);
+  assert.deepEqual(names(existing), [doc]);
+  update({ audioEnabled: true, documentEnabled: false });
+  assert.deepEqual(names(existing), [audio]);
+  assert.equal(previous.declares(ctx.tools.get(audio, existing)), false);
+  live.push(resumed);
+  ctx.emit('agent/created', { agent: resumed, source: 'resume' });
+  for (const agent of live) assert.deepEqual(names(agent), [audio]);
+  update({ audioEnabled: false });
+  for (const agent of live) assert.deepEqual(names(agent), []);
+  assert.deepEqual(ctx.tools.getAll().map(tool => tool.name), [audio, doc]);
+  update({ audioEnabled: true, documentEnabled: true });
+  for (const agent of live) assert.deepEqual(names(agent), [audio, doc]);
+
+  // A direct Loader update also works in a host without Settings.
+  flags.documentEnabled = false;
+  ctx.emit('loader/volatile-update', [['documentEnabled']]);
+  for (const agent of live) assert.deepEqual(names(agent), [audio]);
+});
+
+test('both tools default on and reject stale calls after being switched off', async () => {
   const defaults = Config({});
   assert.equal(defaults.audioEnabled.get(), true);
   assert.equal(defaults.documentEnabled.get(), true);
   let audioEnabled = true, documentEnabled = true;
   const f = fixture({ cfg: { audioEnabled: { get: () => audioEnabled }, documentEnabled: { get: () => documentEnabled } } });
-  assert.equal(f.definitions.size, 2);
-  assert.deepEqual(f.doc.tool.parameters.properties.mode.enum, ['text', 'visual_qa']);
-  for (const { tool, options } of f.definitions.values()) {
-    assert.doesNotMatch(tool.description, /\p{Script=Han}/u);
-    assert.equal(options.when(), true);
-  }
+  assert.deepEqual(f.doc.parameters.properties.mode.enum, ['text', 'visual_qa']);
+  for (const tool of [f.audio, f.doc]) assert.doesNotMatch(tool.description, /\p{Script=Han}/u);
   audioEnabled = false;
-  assert.equal(f.audio.options.when(), false);
-  assert.equal(f.doc.options.when(), true);
   await assert.rejects(f.run(f.audio, { path: 'audio.wav' }), /disabled/);
   documentEnabled = false;
-  assert.equal(f.doc.options.when(), false);
   await assert.rejects(f.run(f.doc, { path: 'a.pdf' }), /disabled/);
-  assert.equal(f.requests.length, 0);
+  assert.deepEqual([f.refs.length, f.reads.length, f.requests.length], [0, 0, 0]);
 });
 
 test('ASR sends a typed multipart audio file, returns duration, rejects non-audio and cancellation', async () => {

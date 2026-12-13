@@ -1,4 +1,5 @@
 import { basename, extname } from 'node:path';
+import { AgentToolRegistry } from '@deepseek-ai/dsh-tools/pipeline';
 import { audioType, createDeepSeekIntake, MIB } from './deepseek.js';
 import { normalizeApiBase, resolveIntakeKey } from './connection.js';
 
@@ -29,7 +30,9 @@ export function registerIntake(ctx, config, defineTool, { request } = {}) {
     if (!bytes.length) throw new Error('The input file is empty.');
     return { bytes, name };
   };
-  const add = (key, spec, omitEmpty = []) => ctx.effect(() => {
+  const registry = new AgentToolRegistry();
+  const switches = new Map();
+  const add = (key, spec, omitEmpty = []) => {
     const tool = defineTool({
       ...spec,
       output: result,
@@ -39,9 +42,9 @@ export function registerIntake(ctx, config, defineTool, { request } = {}) {
         return spec.execute(args, exec);
       },
     });
-    if (!omitEmpty.length) return ctx.tools.register(tool, { when: () => enabled(key) });
+    switches.set(key, tool.name);
     // Normalize before SDK validation without widening the advertised schema.
-    return ctx.tools.register({
+    registry.register(!omitEmpty.length ? tool : {
       ...tool,
       execute(args, exec) {
         const empty = omitEmpty.filter(field => args?.[field] === '');
@@ -51,8 +54,8 @@ export function registerIntake(ctx, config, defineTool, { request } = {}) {
         }
         return tool.execute(args, exec);
       },
-    }, { when: () => enabled(key) });
-  });
+    });
+  };
 
   add('audioEnabled', {
     name: 'intake_transcribe_audio',
@@ -125,4 +128,22 @@ export function registerIntake(ctx, config, defineTool, { request } = {}) {
       return `${status}\n\n${text.slice(0, PREVIEW)}${text.length > PREVIEW ? '\n\n[Preview truncated locally. Supply output_path if you need an export; another OCR call may be billed.]' : ''}`;
     },
   }, ['mode', 'question', 'output_path']);
+
+  ctx.tools.include(registry);
+  const enabledNames = () => [...switches].filter(([key]) => enabled(key)).map(([, name]) => name);
+  const refresh = () => {
+    const names = enabledNames();
+    for (const agent of ctx.agents.list()) registry.set(agent, names);
+  };
+  ctx.on('agent/created', ({ agent }) => registry.set(agent, enabledNames()));
+  // Settings publishes the local entry id, not the qualified Loader id.
+  const namespace = ctx.fiber?.entry?.options.id ?? 'dsh-intake';
+  ctx.on('settings/document-updated', ns => {
+    if (ns === namespace) refresh();
+  });
+  // Direct Loader edits also reach this fiber in hosts without Settings.
+  ctx.on('loader/volatile-update', paths => {
+    if (paths.some(([key]) => switches.has(key))) refresh();
+  });
+  refresh();
 }
