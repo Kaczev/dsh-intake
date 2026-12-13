@@ -1,6 +1,6 @@
 {
   "name": "dsh-intake",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Read documents, extract text, and transcribe audio with DeepSeek.",
   "license": "MIT",
   "author": "Kaczev",
@@ -10,7 +10,7 @@
   "keywords": ["dsh", "deepseek-harness", "intake"],
   "publishConfig": { "access": "public", "registry": "https://registry.npmjs.org" },
   "type": "module",
-  "engines": { "dsh": "^0.3.0-rc.1", "node": ">=22.19" },
+  "engines": { "dsh": ">=0.3.0-rc.1", "node": ">=22.19" },
   "exports": {
     ".": "./src/index.js",
     "./client": "./client.js",
