@@ -14,9 +14,49 @@ function pageText(page, markdown) {
   return `${markdown ? '## ' : ''}${title}\n\n${text || '(No text recognized.)'}`;
 }
 
+function documentArgs(args) {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return args;
+  const { mode, ...rest } = args;
+  for (const field of ['question', 'output_path']) if (rest[field] === '') delete rest[field];
+  // Accept explicit modes from older sessions without advertising them.
+  if (mode === 'text' && rest.question !== undefined) throw new Error('Omit question in text mode.');
+  if (mode === 'visual_qa' && rest.question === undefined) throw new Error('Visual Q&A needs a nonblank question.');
+  if (![undefined, '', 'text', 'visual_qa'].includes(mode)) throw new Error('Invalid document mode.');
+  return rest;
+}
+
+async function preview(ctx, exec, text) {
+  if (text.length <= PREVIEW) return text;
+  const store = ctx.get('spillStore');
+  if (store && exec.agent) {
+    try {
+      const ref = await store.saveText({
+        owner: { sessionId: exec.agent.session.id },
+        source: { kind: 'tool', toolName: exec.name, callId: exec.callId, label: 'OCR' },
+        suggestedName: 'intake-ocr.txt', content: text,
+      });
+      return `[Full OCR: ${ref.locator}. ${ref.retrievalHint}]\n\n${text.slice(0, PREVIEW)}`;
+    } catch {
+      exec.signal.throwIfAborted();
+    }
+  }
+  // Let the host's output policy handle the full result if storage is unavailable.
+  return text;
+}
+
 export function registerIntake(ctx, config, defineTool, { request } = {}) {
   const current = key => typeof config[key]?.get === 'function' ? config[key].get() : config[key];
   const enabled = key => current(key) !== false;
+  ctx.systemPrompt.section({
+    name: 'dsh-intake', order: 500,
+    text() {
+      const doc = enabled('documentEnabled'), audio = enabled('audioEnabled');
+      if (!doc && !audio) return '';
+      const capabilities = doc && audio ? 'OCR, visual question answering, and speech transcription'
+        : doc ? 'OCR and visual question answering' : 'speech transcription';
+      return `Intake supplements native reading with cloud ${capabilities}. Use it when these capabilities help obtain information not already accessible directly. Files are uploaded to the configured Intake API.`;
+    },
+  });
   const cwdFor = exec => exec.agent ? ctx.workingDirectory.get(exec.agent.session) : ctx.workingDirectory.defaultDirectory;
   const resolve = (path, exec, cwd) => ctx.fs.resolve(path, { cwd, signal: exec.signal });
   const apiFor = async tool => {
@@ -32,7 +72,7 @@ export function registerIntake(ctx, config, defineTool, { request } = {}) {
   };
   const registry = new AgentToolRegistry();
   const switches = new Map();
-  const add = (key, spec, omitEmpty = []) => {
+  const add = (key, spec, normalize) => {
     const tool = defineTool({
       ...spec,
       output: result,
@@ -44,25 +84,20 @@ export function registerIntake(ctx, config, defineTool, { request } = {}) {
     });
     switches.set(key, tool.name);
     // Normalize before SDK validation without widening the advertised schema.
-    registry.register(!omitEmpty.length ? tool : {
+    registry.register(!normalize ? tool : {
       ...tool,
-      execute(args, exec) {
-        const empty = omitEmpty.filter(field => args?.[field] === '');
-        if (empty.length) {
-          args = { ...args };
-          for (const field of empty) delete args[field];
-        }
-        return tool.execute(args, exec);
+      async execute(args, exec) {
+        return tool.execute(normalize(args), exec);
       },
     });
   };
 
   add('audioEnabled', {
     name: 'intake_transcribe_audio',
-    description: 'Transcribe speech in a local audio file. Returns the transcript and audio duration, not a translation or speaker labels. Uploads the audio to the configured Intake API; official DeepSeek billing is by audio duration.',
+    description: 'Return the speech transcript and audio duration without translation or speaker labels. DeepSeek charges by audio duration.',
     timeoutMs: 195_000,
     parameters: {
-      path: { type: 'string', required: true, description: 'Local audio file path. Use 16-bit PCM WAV or Ogg Opus (up to 8 MiB and 120 seconds). Convert MP3, M4A, or other formats first.' },
+      path: { type: 'string', required: true, description: 'Local 16-bit PCM WAV or Ogg Opus file, up to 8 MiB and 120 seconds.' },
     },
     async execute({ path }, exec) {
       const api = await apiFor('audio');
@@ -75,20 +110,17 @@ export function registerIntake(ctx, config, defineTool, { request } = {}) {
 
   add('documentEnabled', {
     name: 'intake_read_document',
-    description: 'Read a local PDF, Word or PowerPoint document, or image. Extract text by page or answer a question that depends on the visuals. Uploads the file to the configured Intake API; official DeepSeek billing is per page, with model token charges for visual Q&A.',
+    description: 'Extract text by page or answer a visual question. DeepSeek charges per page, plus model tokens for visual questions.',
     timeoutMs: 390_000,
     parameters: {
-      path: { type: 'string', required: true, description: 'Local document or image path (up to 100 MiB and 1,000 pages). Paths without an extension are accepted for attachments.' },
-      mode: { type: 'string', enum: ['text', 'visual_qa'], description: 'Defaults to text. Use text when words suffice, including scans and screenshots. Use visual_qa only when the answer depends on a chart, photo, diagram, or the relationship between images and text.' },
-      question: { type: 'string', description: 'Required for visual_qa; omit in text mode. Pass the user’s existing question, resolving references with only relevant context. Do not ask the user to repeat it.' },
-      output_path: { type: 'string', description: 'Optional in text mode only. Write the recognized pages to a new .md or .txt file; omit to return a bounded preview without writing to disk.' },
+      path: { type: 'string', required: true, description: 'Local PDF, Word, PowerPoint, or image file. Up to 100 MiB and 1,000 pages. Extensionless attachments are accepted.' },
+      question: { type: 'string', description: 'A question that requires visual information beyond the text. Include relevant context. Omit for OCR.' },
+      output_path: { type: 'string', description: 'Save recognized pages to a new .md or .txt file. OCR only.' },
     },
-    async execute({ path, mode = 'text', question, output_path: outputPath }, exec) {
-      if (!['text', 'visual_qa'].includes(mode)) throw new Error('Choose text or visual_qa mode.');
-      if (mode === 'visual_qa' && (!question?.trim() || question.length > 12_000 || outputPath !== undefined)) {
+    async execute({ path, question, output_path: outputPath }, exec) {
+      if (question !== undefined && (!question.trim() || question.length > 12_000 || outputPath !== undefined)) {
         throw new Error('Visual Q&A needs a nonblank question of at most 12,000 characters and does not accept output_path.');
       }
-      if (mode === 'text' && question !== undefined) throw new Error('Omit question in text mode.');
       const extension = extname(path).toLowerCase();
       if (extension && !documentExtensions.has(extension)) throw new Error('Use a PDF, Word or PowerPoint document, or a supported image.');
       const cwd = cwdFor(exec);
@@ -110,7 +142,7 @@ export function registerIntake(ctx, config, defineTool, { request } = {}) {
       const api = await apiFor('document');
       const target = await resolve(path, exec, cwd);
       const file = await load(target, 100 * MIB, exec.signal, basename(path));
-      if (mode === 'visual_qa') {
+      if (question !== undefined) {
         const answer = await api.visualQuestion(file, question.trim(), exec.signal);
         return answer.text + (answer.truncated ? '\n\n[The model reached its output limit; this answer is incomplete.]' : '')
           + (!answer.cleaned ? '\n\n[Temporary cloud file deletion could not be confirmed; its configured expiry is one hour.]' : '');
@@ -125,9 +157,9 @@ export function registerIntake(ctx, config, defineTool, { request } = {}) {
         catch (error) { throw new Error(`OCR completed and may have been billed, but export to ${path} failed: ${error.message}`); }
         return `${status}\nSaved recognized pages to ${path}.`;
       }
-      return `${status}\n\n${text.slice(0, PREVIEW)}${text.length > PREVIEW ? '\n\n[Preview truncated locally. Supply output_path if you need an export; another OCR call may be billed.]' : ''}`;
+      return `${status}\n\n${await preview(ctx, exec, text)}`;
     },
-  }, ['mode', 'question', 'output_path']);
+  }, documentArgs);
 
   ctx.tools.include(registry);
   const enabledNames = () => [...switches].filter(([key]) => enabled(key)).map(([, name]) => name);

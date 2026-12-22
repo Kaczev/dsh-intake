@@ -19,13 +19,15 @@ function host(live = []) {
     fiber: { entry: { id: 'include:dsh-intake', options: { id: 'dsh-intake' } } },
     agents: { list: () => live.slice() },
     tools: new NativeToolRegistry(),
+    systemPrompt: { section(spec) { this.prompt = spec.text; } },
+    get(name) { return this[name]; },
   });
 }
 
 function fixture({ cfg = config(), replies = [], policy = { mode: 'workspace-write', workspaceRoot: '/work' }, existing, bytes, keys = { DEEPSEEK_API_KEY: 'fixture-key' } } = {}) {
   const requests = [], writes = [], reads = [], refs = [];
   const ctx = Object.assign(host(), {
-    workingDirectory: { defaultDirectory: '/work' },
+    workingDirectory: { defaultDirectory: '/work', get: () => '/work' },
     sandboxPolicy: { resolve: () => policy },
     credentials: { resolve: async ref => { refs.push(ref); return keys[ref] ? { value: keys[ref] } : undefined; } },
     fs: {
@@ -45,7 +47,7 @@ function fixture({ cfg = config(), replies = [], policy = { mode: 'workspace-wri
   } });
   const audio = ctx.tools.get('intake_transcribe_audio');
   const doc = ctx.tools.get('intake_read_document');
-  return { audio, doc, requests, reads, writes, refs, run: (tool, args, s = signal) => tool.execute(args, { signal: s }) };
+  return { ctx, audio, doc, requests, reads, writes, refs, run: (tool, args, s = signal) => tool.execute(args, { signal: s }) };
 }
 
 const page = (index, text, finish_reason = 'stop') => ({ index, text, finish_reason });
@@ -65,6 +67,7 @@ test('model steps see only enabled tools for existing, new and resumed agents', 
   };
   apply(ctx, { audioEnabled: { get: () => flags.audioEnabled }, documentEnabled: { get: () => flags.documentEnabled } });
   assert.deepEqual(names(existing), [doc]);
+  assert.match(ctx.systemPrompt.prompt(), /cloud OCR and visual question answering\./);
   assert.equal(ctx.tools.get(audio, existing), undefined);
   assert.deepEqual(names(created), []);
   live.push(created);
@@ -76,15 +79,18 @@ test('model steps see only enabled tools for existing, new and resumed agents', 
   ctx.emit('settings/document-updated', 'another-plugin', 1);
   assert.deepEqual(names(existing), [doc]);
   update({ audioEnabled: true, documentEnabled: false });
+  assert.match(ctx.systemPrompt.prompt(), /cloud speech transcription\./);
   assert.deepEqual(names(existing), [audio]);
   assert.equal(previous.declares(ctx.tools.get(audio, existing)), false);
   live.push(resumed);
   ctx.emit('agent/created', { agent: resumed, source: 'resume' });
   for (const agent of live) assert.deepEqual(names(agent), [audio]);
   update({ audioEnabled: false });
+  assert.equal(ctx.systemPrompt.prompt(), '');
   for (const agent of live) assert.deepEqual(names(agent), []);
   assert.deepEqual(ctx.tools.getAll().map(tool => tool.name), [audio, doc]);
   update({ audioEnabled: true, documentEnabled: true });
+  assert.match(ctx.systemPrompt.prompt(), /cloud OCR, visual question answering, and speech transcription\..*uploaded/);
   for (const agent of live) assert.deepEqual(names(agent), [audio, doc]);
 
   // A direct Loader update also works in a host without Settings.
@@ -99,7 +105,7 @@ test('both tools default on and reject stale calls after being switched off', as
   assert.equal(defaults.documentEnabled.get(), true);
   let audioEnabled = true, documentEnabled = true;
   const f = fixture({ cfg: { audioEnabled: { get: () => audioEnabled }, documentEnabled: { get: () => documentEnabled } } });
-  assert.deepEqual(f.doc.parameters.properties.mode.enum, ['text', 'visual_qa']);
+  assert.deepEqual(Object.keys(f.doc.parameters.properties), ['path', 'question', 'output_path']);
   for (const tool of [f.audio, f.doc]) assert.doesNotMatch(tool.description, /\p{Script=Han}/u);
   audioEnabled = false;
   await assert.rejects(f.run(f.audio, { path: 'audio.wav' }), /disabled/);
@@ -140,7 +146,9 @@ test('OCR exports full text without overwriting, and rejects invalid or unwritab
   }
   await assert.rejects(f.run(f.doc, { path: 'doc.pdf', mode: ' ' }), /mode/);
   await assert.rejects(f.run(f.doc, { path: 'doc.pdf', mode: 'visual_qa', question: '' }), /nonblank question/);
-  await assert.rejects(f.run(f.doc, { path: 'doc.pdf', question: 'Surplus' }), /Omit question/);
+  await assert.rejects(f.run(f.doc, { path: 'doc.pdf', mode: 'text', question: 'Surplus' }), /Omit question/);
+  await assert.rejects(f.run(f.doc, { path: 'doc.pdf', question: 'Chart?', output_path: 'a.md' }), /output_path/);
+  for (const question of ['  ', 'x'.repeat(12001)]) await assert.rejects(f.run(f.doc, { path: 'doc.pdf', question }), /nonblank/);
   const readonly = fixture({ policy: { mode: 'read-only' } });
   await assert.rejects(readonly.run(readonly.doc, { path: 'doc.pdf', output_path: 'out.txt' }), /does not permit/);
   assert.equal(f.requests.length, 0);
@@ -150,17 +158,35 @@ test('OCR exports full text without overwriting, and rejects invalid or unwritab
   assert.deepEqual(f.writes[0][2], { kind: 'createIfAbsent' });
 });
 
-test('OCR handles an error in HTTP 200 and bounds a no-export preview', async () => {
+test('OCR preserves full results without a spill backend and handles errors in HTTP 200', async () => {
   const f = fixture({ replies: [reply({ error: { message: 'backend failed' } }), ocr(page(0, 'a'.repeat(20_000)))] });
   await assert.rejects(f.run(f.doc, { path: 'doc.pdf' }), /HTTP 200.*backend failed/);
   const text = await f.run(f.doc, { path: 'doc.pdf' });
-  assert.match(text, /Preview truncated locally/);
+  assert.ok(text.endsWith('a'.repeat(20_000)));
+});
+
+test('long OCR is retrievable from session storage without another upload', async () => {
+  const full = '文'.repeat(20_000) + '末页';
+  const f = fixture({ replies: [ocr(page(0, full)), ocr(page(0, full))] });
+  const exec = { signal, agent: { session: { id: 's1' } }, name: f.doc.name, callId: 'c1' };
+  let saved;
+  f.ctx.spillStore = { async saveText(input) {
+    saved = input;
+    return { locator: 'store:1', retrievalHint: 'Read by key.' };
+  } };
+  const text = await f.doc.execute({ path: 'a.pdf', mode: 'text' }, exec);
+  assert.match(text, /store:1.*Read by key/);
   assert.ok(text.length < 16_200);
+  assert.equal(saved.owner.sessionId, 's1');
+  assert.equal(saved.content, `Page 1\n\n${full}`);
+  assert.equal(f.requests.length, 1);
+  f.ctx.spillStore.saveText = async () => { throw new Error('disk full'); };
+  assert.ok((await f.doc.execute({ path: 'a.pdf' }, exec)).endsWith(full));
 });
 
 test('visual Q&A uploads once with expiry, asks only the stated question, and removes its upload', async () => {
   const f = fixture({ replies: [reply({ id: 'file-api-test' }), reply({ content: [{ type: 'text', text: '图中销量增加。' }], stop_reason: 'end_turn' }), reply({ deleted: true })] });
-  assert.equal(await f.run(f.doc, { path: 'slides.pptx', mode: 'visual_qa', question: '销量上升了吗？' }), '图中销量增加。');
+  assert.equal(await f.run(f.doc, { path: 'slides.pptx', question: '销量上升了吗？' }), '图中销量增加。');
   assert.deepEqual(f.requests.map(r => r.url), ['/files', '/anthropic/v1/messages', '/files/file-api-test']);
   const [upload, ask, cleanup] = f.requests;
   assert.deepEqual([...upload.body.keys()], ['purpose', 'expires_after[anchor]', 'expires_after[seconds]', 'file']);

@@ -4,7 +4,7 @@ import { registerIntake } from './tools.js';
 import { DEFAULT_API_BASE } from './connection.js';
 
 export const name = 'dsh-intake';
-export const inject = ['tools', 'agents', 'fs', 'workingDirectory', 'sandboxPolicy', 'credentials'];
+export const inject = ['tools', 'agents', 'fs', 'workingDirectory', 'sandboxPolicy', 'credentials', 'systemPrompt'];
 export const Config = Schema.object({
   audioEnabled: Schema.boolean().default(true).volatile().description('Offer the audio transcription tool.'),
   documentEnabled: Schema.boolean().default(true).volatile().description('Offer the document reading tool.'),
