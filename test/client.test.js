@@ -41,7 +41,7 @@ function fixture({ language = 'zh', writable = true, status = 'ready', value = {
     },
   };
   const { URL, TextEncoder } = globalThis;
-  vm.runInNewContext(artifact, { URL, TextEncoder, crypto: webcrypto, window: { __ModuleLoader__: { load: (value) => { module = value; } } } });
+  vm.runInNewContext(artifact, { URL, TextEncoder, crypto: webcrypto, window: { __DSH_BOOT__: { release: { version: '0.4.0-rc.1' } }, __ModuleLoader__: { load: (value) => { module = value; } } } });
   assert.equal(module.id, 'dsh-intake');
   const client = module.factory((id) => {
     assert.equal(id, 'react');
@@ -58,6 +58,7 @@ function fixture({ language = 'zh', writable = true, status = 'ready', value = {
       return true;
     },
   };
+  assert.ok(client.inject.includes('remote:credentials'));
   client.apply({
     effect(effect) { disposers.push(effect()); },
     configForms: { get(ns) { assert.equal(ns, 'dsh-intake'); return scope; } },

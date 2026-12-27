@@ -308,8 +308,11 @@ window.__ModuleLoader__.load({
       );
     }
 
+    // DSH 0.3 needs dotted keys; 0.4 also accepts them on unversioned builds.
+    const version = window.__DSH_BOOT__?.release?.version;
+    const legacy = !version || /^v?0\.3\./.test(version);
     return {
-      inject: ['slots', 'locale', 'configForms', 'remote', 'remote.credentials'],
+      inject: ['slots', 'locale', 'configForms', 'remote', legacy ? 'remote.credentials' : 'remote:credentials'],
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(locale, { en, zh }), 'dsh-intake: settings locale');
         const scope = ctx.configForms.get(namespace);
