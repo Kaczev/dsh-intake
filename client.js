@@ -1,344 +1,405 @@
 window.__ModuleLoader__.load({
   id: 'dsh-intake',
   factory(require) {
-    const React = require('react');
-    // Switch and save styling adapted from DeepSeek's MIT-licensed DSH 0.2.2-rc.5 UI primitives.
-    const css = `
-      .dsh-intake-form { display:flex; flex-direction:column; }
-      .dsh-intake-footer { display:flex; align-items:center; gap:8px; padding-top:16px; }
-      .dsh-intake-notice,.dsh-intake-failed { margin:0 0 12px; font-size:12px; line-height:1.5; color:var(--dsw-alias-label-tertiary); }
-      .dsh-intake-failed { flex:1; min-width:0; margin:0; color:var(--dsw-alias-label-error); }
-      .dsh-intake-group + .dsh-intake-group { margin-top:12px; padding-top:12px; border-top:1px solid var(--dsw-alias-border-l3); }
-      .dsh-intake-details { margin-top:4px; }
-      .dsh-intake-summary { min-height:36px; align-content:center; cursor:pointer; color:var(--dsw-alias-label-primary); }
-      .dsh-intake-address { margin-inline-start:8px; color:var(--dsw-alias-label-tertiary); overflow-wrap:anywhere; font-size:12px; }
-      .dsh-intake-endpoint { margin-top:12px; }
-      .dsh-intake-input { box-sizing:border-box; display:block; width:100%; min-height:36px; margin-top:8px; padding:6px 12px; border:1px solid var(--dsw-alias-border-l3); border-radius:var(--dsw-radius-md); background:var(--dsw-alias-bg-layer-3); color:var(--dsw-alias-label-primary); font:inherit; }
-      .dsh-intake-input[aria-invalid='true'] { border-color:var(--dsw-alias-label-error); }
-      .dsh-intake-input:focus-visible { outline:2px solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary)); outline-offset:2px; }
-      .dsh-intake-actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
-      .dsh-intake-secondary { background:transparent !important; color:var(--dsw-alias-label-primary) !important; border-color:var(--dsw-alias-border-l3) !important; }
-      .dsh-intake-save { appearance:none; border:1px solid transparent; border-radius:var(--dsw-radius-md); padding:5px 14px; font:inherit; font-size:13px; line-height:1.5; cursor:pointer; background:var(--dsw-alias-label-primary); color:var(--dsw-alias-bg-layer-3); }
-      .dsh-intake-save:disabled { opacity:.4; cursor:default; }
-      .dsh-intake-switch { box-sizing:border-box; flex:none; display:grid; place-items:center; width:44px; height:36px; padding:0; border:0; background:transparent; cursor:pointer; }
-      .dsh-intake-track { box-sizing:border-box; display:block; width:36px; height:20px; padding:2px; border-radius:999px; corner-shape:round; background:var(--dsw-alias-border-l3); }
-      .dsh-intake-switch[aria-checked='true'] .dsh-intake-track { background:var(--dsw-alias-brand-primary); }
-      .dsh-intake-switch:disabled { opacity:.5; cursor:default; }
-      .dsh-intake-save:focus-visible,.dsh-intake-switch:focus-visible { outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary)); outline-offset:2px; }
-      .dsh-intake-thumb { display:block; width:16px; height:16px; border-radius:50%; corner-shape:round; background:var(--dsw-alias-switch-thumb); transition:transform 120ms ease; }
-      .dsh-intake-switch[aria-checked='true'] .dsh-intake-thumb { background:var(--dsw-alias-label-primary-foreground); transform:translateX(16px); }
-      @media (prefers-reduced-motion: reduce) { .dsh-intake-thumb { transition:none; } }
-    `;
-    const h = React.createElement;
-    const namespace = 'dsh-intake';
-    const locale = 'settings.intake';
-    const tools = [
-      { kind: 'audio', enabled: 'audioEnabled', address: 'audioApiBaseUrl' },
-      { kind: 'document', enabled: 'documentEnabled', address: 'documentApiBaseUrl' },
-    ];
-    const OFFICIAL = 'https://api.deepseek.com';
-    const SHARED_REF = 'DEEPSEEK_API_KEY';
-    const hasAddress = value => value != null && (typeof value !== 'string' || value.trim() !== '');
-    const connection = (value, tool) => {
-      const explicit = hasAddress(value?.[tool.address]);
-      const raw = explicit ? value?.[tool.address] : value?.apiBaseUrl;
-      return { explicit, base: hasAddress(raw) ? normalizeBase(raw) : OFFICIAL, raw };
-    };
-    function normalizeBase(input = OFFICIAL) {
-      if (typeof input !== 'string') return null;
-      const text = input.trim() || OFFICIAL;
-      if (!/^https?:\/\/[^/]/i.test(text) || /[\s\\?#\x00-\x1f\x7f]/.test(text) || text.split('/')[2].includes('@')) return null;
-      try {
-        const url = new URL(text);
-        const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
-        if ((url.protocol !== 'https:' && !(url.protocol === 'http:' && local)) || url.username || url.password) return null;
-        const path = url.pathname.replace(/\/+$/, '');
-        if (/\/(?:anthropic(?:\/v1)?|v1|files|(?:v1\/)?(?:chat\/completions|messages|tools\/(?:asr|ocr)))$/i.test(path)) return null;
-        return url.origin + path;
-      } catch { return null; }
-    }
-    async function keyRefs(base, tool, explicit) {
-      const slot = base === OFFICIAL ? 'OFFICIAL' : `CUSTOM_${Array.from(new Uint8Array(
-        await crypto.subtle.digest('SHA-256', new TextEncoder().encode(base)), 0, 16,
-      ), byte => byte.toString(16).padStart(2, '0')).join('').toUpperCase()}`;
+    /* INTAKE_SHARED */
+    return createClient(require('react'));
+
+    function createClient(React) {
+      const h = React.createElement;
+      const namespace = 'dsh-intake', locale = 'settings.intake';
+      const roles = ['ocr', 'doc', 'qa', 'asr'];
+      const css = `
+        .dsh-intake { container-type:inline-size; color:var(--dsw-alias-label-primary); font-size:14px; line-height:1.5; }
+        .dsh-intake * { box-sizing:border-box; min-width:0; }
+        .dsh-intake .di-bar,.dsh-intake .di-wrap { display:flex; align-items:center; flex-wrap:wrap; gap:6px 12px; }
+        .dsh-intake .di-bar { min-height:34px; margin:10px 0 4px; }
+        .dsh-intake .di-end { margin-inline-start:auto; }
+        .dsh-intake strong { font-size:14px; font-weight:600; }
+        .dsh-intake small,.dsh-intake .di-note { font-size:12px; color:var(--dsw-alias-label-secondary); overflow-wrap:anywhere; }
+        .dsh-intake .di-error { color:var(--dsw-alias-state-error-primary); font-size:13px; overflow-wrap:anywhere; }
+        .dsh-intake .di-row { display:grid; grid-template-columns:minmax(90px,23%) minmax(0,1fr); gap:10px; min-height:40px; align-items:center; }
+        .dsh-intake .di-provider { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:10px; align-items:center; min-height:43px; border-top:1px solid var(--dsw-alias-border-l1); padding:5px 0; overflow-wrap:anywhere; }
+        .dsh-intake .di-provider small { margin-inline-start:10px; }
+        .dsh-intake button,.dsh-intake input,.dsh-intake select { font:inherit; color:inherit; }
+        .dsh-intake button,.dsh-intake summary,.dsh-intake select,.dsh-intake input[type=checkbox] { cursor:pointer; }
+        .dsh-intake button { font-size:13px; color:var(--dsw-alias-brand-primary); background:transparent; border:0; padding:5px 7px; border-radius:6px; }
+        .dsh-intake button:hover:not(:disabled) { background:var(--dsw-alias-bg-layer-2); }
+        .dsh-intake .di-hint { cursor:help; border-bottom:1px dotted var(--dsw-alias-label-secondary); padding:0; color:inherit; border-radius:0; justify-self:start; text-align:start; font-size:inherit; }
+        .dsh-intake .di-tip { position:fixed; inset:auto; margin:0; width:max-content; max-width:min(280px,90vw); padding:8px 11px; border:1px solid var(--dsw-alias-border-l2); border-radius:8px; pointer-events:none; font:inherit; font-size:13px; background:var(--dsw-alias-bg-overlay); color:var(--dsw-alias-label-primary); overflow-wrap:anywhere; }
+        @supports not selector(:popover-open) { .dsh-intake .di-tip { display:none; } }
+        .dsh-intake .di-primary,.dsh-intake .di-primary:hover:not(:disabled) { background:var(--dsw-alias-label-primary); color:var(--dsw-alias-bg-layer-1); padding-inline:16px; }
+        .dsh-intake :disabled { opacity:.5; cursor:default; }
+        .dsh-intake :focus-visible { outline:2px solid var(--dsw-alias-brand-primary); outline-offset:2px; }
+        .dsh-intake .di-control { display:block; background:var(--dsw-alias-bg-layer-2); border:1px solid var(--dsw-alias-border-l2); border-radius:7px; padding:5px 8px; font-size:13px; width:100%; min-height:32px; text-overflow:ellipsis; }
+        .dsh-intake .di-control[aria-invalid=true] { border-color:var(--dsw-alias-state-error-primary); }
+        .dsh-intake .di-choice { display:flex; gap:5px; align-items:center; min-height:30px; font-size:13px; overflow-wrap:anywhere; }
+        .dsh-intake input[type=checkbox] { accent-color:var(--dsw-alias-brand-primary); width:15px; height:15px; margin:0; flex:none; }
+        .dsh-intake details { margin-top:8px; }
+        .dsh-intake summary { display:list-item; padding:7px 0; font-weight:500; }
+        .dsh-intake .di-preview { margin:0; font:13px/1.6 system-ui,sans-serif; padding:10px 12px; white-space:pre-wrap; overflow-wrap:anywhere; background:var(--dsw-alias-bg-layer-2); border-radius:8px; }
+        .dsh-intake dialog { color:inherit; background:var(--dsw-alias-bg-layer-1); border:1px solid var(--dsw-alias-border-l2); border-radius:12px; width:min(500px,96vw); max-height:92dvh; margin:auto; padding:16px; overflow:auto; }
+        .dsh-intake dialog::backdrop { background:color-mix(in srgb,var(--dsw-alias-label-primary) 25%,transparent); }
+        .dsh-intake fieldset { margin:8px 0 0; border:0; padding:0; }
+        .dsh-intake legend { padding:0; font-weight:500; }
+        .dsh-intake footer { padding-top:10px; border-top:1px solid var(--dsw-alias-border-l1); }
+        @container (max-width:420px) {
+          .dsh-intake .di-provider small { display:block; margin:2px 0 0; }
+          .dsh-intake .di-row { grid-template-columns:minmax(78px,29%) minmax(0,1fr); gap:6px; }
+          .dsh-intake dialog { padding:12px; }
+        }
+      `;
+      const zh = {
+        ocr:'文字识别', doc:'文档解析', qa:'图文问答', asr:'语音识别',
+        ocrTip:'提取图片、截图和扫描图上的文字。', docTip:'读取文档内容和版面，不替代 Office 的转换、渲染和编辑。',
+        qaTip:'根据视觉内容回答问题。关闭后不提供 question 参数。', asrTip:'将音频中的语音转写为文字。',
+        loading:'正在读取设置…', unavailable:'暂时无法读取设置。', readOnly:'这些设置为只读。', invalid:'配置格式有误，请检查听读的 setup 配置。',
+        defaults:'默认服务', off:'关闭', allOff:'全部关闭', active:'项可用', providers:'服务商', add:'添加服务', edit:'编辑', editTitle:'编辑服务',
+        save:'保存', saving:'正在保存…', cancel:'取消', remove:'移除服务', removeHint:'移除此服务并关闭对应默认项。已存密钥不会删除。', confirm:'确认移除',
+        changed:'设置已在其他位置更改，请取消并重新编辑。', failed:'保存失败，请检查设置后重试。', keyPartial:'密钥已更改，但配置未保存。请核对服务设置。',
+        preset:'预设', name:'显示名称', base:'基础地址', protocol:'协议', advanced:'高级设置', model:'模型 ID', auth:'鉴权', header:'请求头名称', route:'请求路径',
+        encoding:'请求格式', file:'文件字段', text:'结果字段', pollRoute:'查询路径', statusPath:'状态字段', taskPath:'任务 ID 字段', success:'成功状态', failure:'失败状态',
+        authNone:'无鉴权', authHeader:'自定义请求头', available:'提供的能力', assign:'设为默认服务', replace:'替换',
+        baseTip:'请仅使用可信服务。文件、问题和密钥将发送至此地址。仅本机回环地址可用 HTTP。改地址后请重新核对密钥。',
+        routeTip:'相对于基础地址的接口路径。不要填写密钥。', fileTip:'JSON 支持点分层级；表单和 Multipart 使用原始字段名。',
+        textTip:'返回 JSON 中的文字路径，用点号分隔层级。', pollRouteTip:'异步任务查询路径，用 {task_id} 表示任务 ID。留空表示同步返回。',
+        key:'API Key', keyTip:'保存在 DSH 凭据服务。留空保留当前密钥，修改地址、协议或请求路径会清空待保存的密钥。',
+        keyRemove:'移除已保存的密钥', keyReadOnly:'凭据只读', keyFailed:'无法确认密钥更改，请检查凭据后重试。', keyInvalid:'密钥只能包含不带空格的可打印 ASCII 字符。',
+        keyUnavailable:'无法读取凭据状态', keyMissing:'未配置密钥', keyConfigured:'已配置密钥', keyLegacy:'沿用旧版听读密钥', keyShared:'使用共享的 DeepSeek 密钥', retry:'刷新',
+        preview:'模型看到的内容', prompt:'系统提示', required:'必填', disabled:'没有可用服务。不注册 intake，也不添加系统提示。',
+        invalidService:'请核对名称、能力、地址和高级设置。', duplicate:'显示名称已被使用。', noService:'尚未添加服务。',
+        invalidBase:'请填写 HTTPS 基础地址，不含密钥、查询参数或片段。本机回环允许 HTTP，DeepSeek 地址不要加 /v1。',
+        invalidRoute:'接口路径需以 / 开头，不含域名、查询参数或片段。', invalidPoll:'查询路径需以 / 开头并包含 {task_id}，请核对任务字段和状态值。',
+        invalidHeader:'请使用合法的鉴权请求头名称。', missing:'请填写',
+      };
+      const en = {
+        ocr:'OCR', doc:'Document parsing', qa:'Visual Q&A', asr:'Transcription',
+        ocrTip:'Read text in images, screenshots and scans.', docTip:'Read document text and layout. Office tools still handle conversion, rendering and editing.',
+        qaTip:'Answer questions about visuals. Turning this off hides the question parameter.', asrTip:'Convert speech in audio files to text.',
+        loading:'Loading settings…', unavailable:'Settings unavailable.', readOnly:'Settings are read-only.', invalid:'Check the Intake setup configuration for invalid values.',
+        defaults:'Default services', off:'Off', allOff:'Turn all off', active:'available', providers:'Providers', add:'Add service', edit:'Edit', editTitle:'Edit service',
+        save:'Save', saving:'Saving…', cancel:'Cancel', remove:'Remove service', removeHint:'Remove this service and disable its defaults. Stored keys are not deleted.', confirm:'Confirm removal',
+        changed:'Settings changed elsewhere. Cancel and reopen the editor.', failed:'Could not save. Check your settings and retry.', keyPartial:'Key changed but settings were not saved. Check this service.',
+        preset:'Preset', name:'Display name', base:'Base URL', protocol:'Protocol', advanced:'Advanced settings', model:'Model ID', auth:'Authentication', header:'Header name', route:'Request path',
+        encoding:'Encoding', file:'File field', text:'Result field', pollRoute:'Poll path', statusPath:'Status field', taskPath:'Task ID field', success:'Success state', failure:'Failure state',
+        authNone:'None', authHeader:'Custom header', available:'Capabilities', assign:'Use as default', replace:'Replaces',
+        baseTip:'Use a trusted service. Files, questions and the key go to this address. HTTP is for loopback only. Check your key after changing this address.',
+        routeTip:'Endpoint relative to the base URL. Do not include a key.', fileTip:'Use dotted paths for JSON or literal keys for forms and multipart.',
+        textTip:'Dot-separated path to the text in the JSON response.', pollRouteTip:'Use {task_id} in the polling path. Leave blank for synchronous responses.',
+        key:'API key', keyTip:'Stored in DSH credentials. Leave blank to keep the key. Changing the address, protocol or path clears unsaved input.',
+        keyRemove:'Remove stored key', keyReadOnly:'Read-only credentials', keyFailed:'Could not confirm the key change. Check credentials before retrying.', keyInvalid:'Use printable ASCII with no spaces.',
+        keyUnavailable:'Credential status unavailable', keyMissing:'No key configured', keyConfigured:'Key configured', keyLegacy:'Using a previous Intake key', keyShared:'Using the shared DeepSeek key', retry:'Refresh',
+        preview:'What the model sees', prompt:'System prompt', required:'required', disabled:'No services available. No intake tool or prompt is added.',
+        invalidService:'Check the name, capabilities, address and advanced settings.', duplicate:'This display name is already in use.', noService:'No services yet.',
+        invalidBase:'Use HTTPS without credentials, query or fragment. HTTP is for loopback only. Omit /v1 for DeepSeek.',
+        invalidRoute:'Use a path starting with / without a domain, query or fragment.', invalidPoll:'Use a path starting with / that includes {task_id}. Check task fields and states.',
+        invalidHeader:'Enter a valid authentication header name.', missing:'Required:',
+      };
+      function Hint({ label, tip }) {
+        const ref = React.useRef(null), listeners = React.useRef(null), id = React.useId();
+        function hide() { listeners.current?.abort(); ref.current?.hidePopover?.(); }
+        React.useEffect(() => () => listeners.current?.abort(), []);
+        function show(event) {
+          const el = ref.current;
+          if (!el?.showPopover) return;
+          listeners.current?.abort();
+          const { signal } = listeners.current = new AbortController();
+          const doc = el.ownerDocument;
+          doc.addEventListener('scroll', hide, { capture:true, signal });
+          doc.addEventListener('pointerdown', hide, { capture:true, signal });
+          doc.defaultView.addEventListener('resize', hide, { signal });
+          el.showPopover();
+          const { left, top, bottom } = event.currentTarget.getBoundingClientRect();
+          el.style.left = Math.max(5, Math.min(left, innerWidth - el.offsetWidth - 8)) + 'px';
+          el.style.top = Math.max(5, bottom + el.offsetHeight + 10 < innerHeight ? bottom + 6 : top - el.offsetHeight - 6) + 'px';
+        }
+        return h('span', null, h('button', { type:'button', className:'di-hint', 'aria-describedby':id,
+          title:typeof HTMLElement === 'undefined' || !HTMLElement.prototype.showPopover ? tip : undefined,
+          onPointerEnter:show, onPointerLeave:hide, onFocus:show, onBlur:hide, onClick:show,
+          onKeyDown:e => { if (e.key === 'Escape' && ref.current?.hidePopover && ref.current.matches(':popover-open')) { e.preventDefault(); hide(); } },
+        }, label), h('span', { className:'di-tip', role:'tooltip', popover:'manual', id, ref }, tip));
+      }
+      const button = (label, onClick, props) => h('button', { type:'button', onClick, ...props }, label);
+      const option = (value, label = value) => h('option', { key:value, value }, label);
+      const check = (label, checked, onChange, props) => h('label', { className:'di-choice', key:label },
+        h('input', { type:'checkbox', checked, onChange:e => onChange(e.target.checked), ...props }), label);
+      const notice = key => h('p', { role:'status', className:'di-error' }, key);
+      const label = (t, key) => zh[key + 'Tip'] ? h(Hint, { label:t(key), tip:t(key + 'Tip') }) : h('span', null, t(key));
+      const configured = status => ['keyConfigured','keyLegacy','keyShared','authNone'].includes(status);
+      // Query only credential metadata, never values. Discard late replies after an address or revision change.
+      function useKeys(credentials, services, revision) {
+        const [view, setView] = React.useState(null);
+        const signature = JSON.stringify([revision, services.map(s => [s.id, s.base, s.auth, s.protocol, s.route, s.inheritLegacy])]);
+        React.useEffect(() => {
+          let live = true;
+          (async () => {
+            const pairs = await Promise.all(services.map(async s => [s.id, s.auth === 'none' ? null : await refsFor(s)]));
+            const refs = [...new Set(pairs.flatMap(([, r]) => r ? Object.values(r).filter(Boolean) : []))];
+            const result = refs.length ? await credentials.describe(refs) : { ok:true, value:{} };
+            if (!result?.ok) throw new Error();
+            const items = Object.fromEntries(pairs.map(([id, r]) => {
+              if (!r) return [id, { status:'authNone' }];
+              const own = result.value[r.own];
+              const status = !own ? 'keyUnavailable' : own.configured ? 'keyConfigured' : result.value[r.legacy]?.configured ? 'keyLegacy'
+                : result.value[r.shared]?.configured ? 'keyShared' : 'keyMissing';
+              return [id, { status, ref:r.own, writable:own?.writable, stored:own?.configured && own.source === 'file' }];
+            }));
+            if (live) setView({ signature, items });
+          })().catch(() => { if (live) setView({ signature, items:{} }); });
+          return () => { live = false; };
+        }, [signature, credentials]);
+        return s => s.auth === 'none' ? { status:'authNone' } : view?.signature === signature ? view.items[s.id] ?? { status:'keyUnavailable' } : { status:'loading' };
+      }
+      function ModelPreview({ active, t, loading }) {
+        const def = definition(active);
+        const text = loading ? t('loading') : !def ? t('disabled') : [t('prompt'), def.prompt, '', 'intake', def.description, '',
+          ...Object.entries(def.parameters).map(([name, spec]) => `${name}${spec.required ? ' (' + t('required') + ')' : ''}  ${spec.description}`)].join('\n');
+        return h('details', null, h('summary', null, t('preview')), h('pre', { className:'di-preview' }, text));
+      }
+      const supported = s => (s.id === 'legacy-audio' ? ['asr'] : s.id === 'legacy-document' ? ['ocr','doc','qa'] : presets.find(p => p.protocol === s.protocol)?.roles ?? roles)
+        .filter(r => !(s.protocol === 'custom' && s.encoding === 'binary' && r === 'qa'));
+      function Editor({ initial, setup, credentials, revision, close, commit, busy, error, t, refresh }) {
+        const modal = React.useRef(null), advanced = React.useRef(null), title = React.useId();
+        const [draft, setDraft] = React.useState(initial.service);
+        const [preset, setPreset] = React.useState('0');
+        const [secret, setSecret] = React.useState('');
+        const [removeKey, setRemoveKey] = React.useState(false);
+        const [confirm, setConfirm] = React.useState(false);
+        const [choices, setChoices] = React.useState(initial.choices);
+        const [problem, setProblem] = React.useState('');
+        React.useEffect(() => {
+          const el = modal.current;
+          el?.showModal();
+          return () => el?.close();
+        }, []);
+        const isLegacy = ['legacy-document','legacy-audio'].includes(draft.id);
+        const custom = draft.protocol === 'custom';
+        let destination;
+        try { destination = normalizeService(draft); } catch { /* No credential requests for incomplete drafts. */ }
+        const keyFor = useKeys(credentials, destination ? [destination] : [], revision);
+        const key = destination ? keyFor(destination) : { status:'invalidService' };
+        const token = secret.trim(), invalidKey = Boolean(secret && (!token || /[^\x21-\x7e]/.test(token)));
+        function update(changes) {
+          if (busy) return;
+          if (['base','route','auth','protocol','header'].some(k => Object.hasOwn(changes, k))) {
+            setSecret(''); setRemoveKey(false);
+          }
+          const next = { ...draft, ...changes };
+          if (isLegacy) next.inheritLegacy = next.base === initial.service.base && initial.service.inheritLegacy;
+          next.roles = next.roles.filter(r => supported(next).includes(r));
+          setDraft(next); setProblem(''); setConfirm(false);
+        }
+        function pickPreset(index) {
+          const next = { ...presets[index], id:draft.id };
+          setPreset(index); setDraft(next); setSecret(''); setRemoveKey(false); setProblem('');
+          if (advanced.current) advanced.current.open = next.protocol === 'custom';
+          setChoices(next.roles.filter(r => initial.openRoles.includes(r)));
+        }
+        const row = (k, child) => h('div', { className:'di-row', key:k }, label(t,k), child);
+        const field = k => row(k, h('input', { className:'di-control', 'aria-label':t(k), name:k, type:'text', value:draft[k] ?? '',
+          autoComplete:'off', spellCheck:false, disabled:busy, onChange:e => update({ [k]:e.target.value }) }));
+        const select = (k, opts, onChange, value=draft[k]) => row(k, h('select', { className:'di-control', name:k, 'aria-label':t(k), disabled:busy, value,
+          onChange:e => onChange ? onChange(e.target.value) : update({ [k]:e.target.value }) }, ...opts));
+        function changeRole(r, on) {
+          update({ roles:on ? [...draft.roles, r] : draft.roles.filter(x => x !== r) });
+          if (on && initial.openRoles.includes(r)) setChoices(previous => previous.includes(r) ? previous : [...previous, r]);
+        }
+        function invalid(field, message) {
+          if (advanced.current && field !== 'name') advanced.current.open = true;
+          modal.current?.querySelector(`[name="${field}"]`)?.focus();
+          setProblem(message ?? t('missing') + ' ' + t(field));
+        }
+        async function save(e) {
+          e.preventDefault();
+          if (busy || invalidKey) return;
+          const required = ['name','base'];
+          if (draft.protocol !== 'deepseek') required.push('route');
+          if (presets.find(p => p.protocol === draft.protocol)?.model) required.push('model');
+          if (draft.auth === 'header') required.push('header');
+          if (custom) {
+            if (draft.encoding !== 'binary') required.push('file');
+            required.push('text');
+            if (draft.pollRoute) required.push('taskPath','statusPath','success','failure');
+          }
+          const missing = required.find(k => !draft[k]?.trim());
+          if (missing) return invalid(missing);
+          let service;
+          try { service = normalizeService(draft); } catch (err) {
+            if (/polling/i.test(err.message)) return invalid('pollRoute',t('invalidPoll'));
+            if (/endpoint path/i.test(err.message)) return invalid('route',t('invalidRoute'));
+            if (/header/i.test(err.message)) return invalid('header',t('invalidHeader'));
+            if (/base|URL|HTTPS/i.test(err.message)) return invalid('base',t('invalidBase'));
+            setProblem(t('invalidService')); return;
+          }
+          if ((token || removeKey) && !key.writable) { setProblem(t('keyUnavailable')); return; }
+          if (setup.services.some(s => s.id !== service.id && s.name === service.name)) return invalid('name',t('duplicate'));
+          const services = initial.add ? [...setup.services, service] : setup.services.map(s => s.id === service.id ? service : s);
+          const defaults = { ...setup.defaults };
+          for (const r of roles) {
+            if (service.roles.includes(r) && choices.includes(r)) defaults[r] = service.id;
+            else if (defaults[r] === service.id) defaults[r] = '';
+          }
+          const keyAction = token || removeKey ? { ref:key.ref, service, token, remove:removeKey && key.stored } : null;
+          if (removeKey && !keyAction.remove) { setProblem(t('keyFailed')); return; }
+          setProblem('');
+          await commit({ services, defaults }, initial.revision, keyAction);
+          setSecret(''); setRemoveKey(false);
+        }
+        function remove() {
+          if (!confirm) { setConfirm(true); return; }
+          const services = setup.services.filter(s => s.id !== draft.id);
+          const defaults = Object.fromEntries(roles.map(r => [r, setup.defaults[r] === draft.id ? '' : setup.defaults[r]]));
+          return commit({ services, defaults }, initial.revision);
+        }
+        const available = supported(draft);
+        return h('dialog', { ref:modal, 'aria-labelledby':title, onCancel:e => { e.preventDefault(); if (!busy) close(); } },
+          h('form', { onSubmit:save, 'aria-busy':busy },
+            h('strong', { id:title }, t(initial.add ? 'add' : 'editTitle')),
+            initial.add && select('preset', presets.map((p,i) => option(String(i), p.name)), pickPreset, preset),
+            field('name'),
+            draft.auth !== 'none' && row('key', h('input', { className:'di-control', type:'password', autoComplete:'new-password', spellCheck:false,
+              'aria-label':t('key'), disabled:busy || !key.writable || removeKey, placeholder:t(key.status), 'aria-invalid':invalidKey || undefined,
+              value:secret, onChange:e => setSecret(e.target.value) })),
+            h('div', { className:'di-wrap di-note' },
+              h('span', null, draft.base),
+              key.status === 'keyUnavailable' && button(t('retry'),refresh),
+              key.writable === false && t('keyReadOnly'),
+              key.stored && key.writable && check(t('keyRemove'),removeKey,setRemoveKey,{ disabled:busy || !!secret })),
+            invalidKey && notice(t('keyInvalid')),
+            h('fieldset', { disabled:busy }, h('legend', null, t('available')),
+              h('div', { className:'di-wrap' }, ...available.map(r => check(t(r),draft.roles.includes(r),on => changeRole(r,on),{ name:'role-' + r })))),
+            h('details', { ref:advanced }, h('summary', null, t('advanced')),
+              field('base'),
+              !isLegacy && select('protocol', [...new Set(presets.map(s => s.protocol))].map(p => option(p)), protocol => {
+                const example = presets.find(p => p.protocol === protocol);
+                update({ ...example, base:draft.base, name:draft.name, protocol });
+              }),
+              draft.protocol !== 'deepseek' && select('auth', [option('bearer','Bearer'),option('header',t('authHeader')),option('none',t('authNone'))]),
+              draft.auth === 'header' && field('header'),
+              draft.protocol !== 'deepseek' && field('route'),
+              !['deepseek','baidu-ocr','baidu-task'].includes(draft.protocol) && field('model'),
+              custom && select('encoding', [option('json','JSON'),option('multipart','Multipart'),option('form','URL encoded'),option('binary','Binary')]),
+              custom && draft.encoding !== 'binary' && field('file'), custom && field('text'), custom && field('pollRoute'),
+              ...(custom && draft.pollRoute ? ['taskPath','statusPath','success','failure'].map(field) : [])),
+            !!draft.roles.length && h('fieldset', { disabled:busy }, h('legend', null, t('assign')),
+              ...roles.filter(r => draft.roles.includes(r)).map(r => {
+                const prior = setup.services.find(s => s.id === setup.defaults[r] && s.id !== draft.id);
+                return h('div', { key:r, className:'di-wrap' }, check(t(r),choices.includes(r), on => setChoices(on ? [...choices,r] : choices.filter(x => x !== r)),{ name:'default-' + r }),
+                  prior && h('small', null, t('replace') + ' ' + prior.name));
+              })),
+            (problem || error) && notice(problem || t(error)), confirm && h('div', { className:'di-note' }, t('removeHint')),
+            h('footer', { className:'di-bar' },
+              !initial.add && button(t(confirm ? 'confirm' : 'remove'),remove,{ disabled:busy, name:'remove' }),
+              button(t('cancel'),close,{ disabled:busy, className:'di-end', name:'cancel' }),
+              h('button', { type:'submit', className:'di-primary', disabled:busy || invalidKey || !draft.roles.length || (!!token && key.status === 'loading') }, t(busy ? 'saving' : 'save')))));
+      }
+      function Panel({ form, snapshot, setup, credentials, t }) {
+        const [editor, setEditor] = React.useState(null);
+        const [error, setError] = React.useState('');
+        const [busy, setBusy] = React.useState(false);
+        const [revision, setRevision] = React.useState(0);
+        const lock = React.useRef(false);
+        const refresh = () => setRevision(n => n + 1);
+        React.useEffect(() => credentials.subscribe(refresh), [credentials]);
+        const { services, defaults } = setup;
+        const keyFor = useKeys(credentials, services, revision);
+        const active = {};
+        for (const r of roles) {
+          const s = services.find(item => item.id === defaults[r] && item.roles.includes(r));
+          if (s && configured(keyFor(s).status)) active[r] = s;
+        }
+        const waiting = services.some(s => keyFor(s).status === 'loading');
+        const disabled = busy || !snapshot.writable;
+        function open(s) {
+          if (disabled || lock.current) return;
+          const service = s ?? { ...presets[0], id:crypto.randomUUID() };
+          const openRoles = roles.filter(r => {
+            const current = services.find(item => item.id === defaults[r] && item.roles.includes(r));
+            return !current || (!snapshot.value?.setup && keyFor(current).status === 'keyMissing');
+          });
+          setError(''); setEditor({ service, revision:snapshot.revision, add:!s, openRoles,
+            choices:service.roles.filter(r => s ? s.id === defaults[r] : openRoles.includes(r)) });
+        }
+        function close() { if (!lock.current) { setEditor(null); setError(''); } }
+        async function commit(next, baseRevision, keyAction) {
+          if (lock.current || disabled) return;
+          const current = () => {
+            const now = form.getSnapshot();
+            return now.status === 'ready' && now.writable && now.revision === baseRevision;
+          };
+          if (!current()) { setError('changed'); return; }
+          lock.current = true; setBusy(true); setError('');
+          let failure = 'failed';
+          try {
+            const value = JSON.stringify({ ...next, revision:crypto.randomUUID() });
+            parseSetup({ setup:value });
+            if (keyAction) {
+              failure = 'keyFailed';
+              const { ref, service, token, remove } = keyAction;
+              if ((await refsFor(service)).own !== ref || !current()) throw new Error();
+              const result = remove ? await credentials.unset(ref) : await credentials.set(ref, token);
+              if (!result?.ok) throw new Error();
+              failure = 'keyPartial';
+            }
+            if (!current() || !await form.mutate([{ op:'set', path:['setup'], value }], baseRevision)) throw new Error();
+            setEditor(null);
+          } catch { setError(!current() && failure === 'failed' ? 'changed' : failure); }
+          finally { if (keyAction) refresh(); lock.current = false; setBusy(false); }
+        }
+        function route(values) { return commit({ services, defaults:{ ...defaults, ...values } }, snapshot.revision); }
+        return h('section', { className:'dsh-intake', 'aria-busy':busy },
+          !snapshot.writable && h('div', { className:'di-note' }, t('readOnly')),
+          h('div', { className:'di-bar' }, h('strong', null, t('defaults')),
+            h('small', { className:'di-end', role:'status' }, waiting ? t('loading') : `${Object.keys(active).length} / ${roles.length} ${t('active')}`),
+            button(t('allOff'), () => route(Object.fromEntries(roles.map(r => [r,'']))),{ name:'off', disabled:disabled || !roles.some(r => defaults[r]) })),
+          ...roles.map(r => h('div', { className:'di-row', key:r }, label(t,r),
+            h('select', { name:r, className:'di-control', 'aria-label':t(r), value:defaults[r] || '', disabled,
+              onChange:e => route({ [r]:e.target.value }) }, option('',t('off')),
+              ...services.filter(s => s.roles.includes(r)).map(s => option(s.id, s.name + (configured(keyFor(s).status) ? '' : ' · ' + t(keyFor(s).status))))))),
+          !editor && error && notice(t(error)),
+          h('div', { className:'di-bar' }, h('strong', null, t('providers')),
+            services.some(s => keyFor(s).status === 'keyUnavailable') && button(t('retry'),refresh),
+            button(t('add'), () => open(), { name:'add', className:'di-end', disabled:disabled || waiting })),
+          !services.length && h('small', null, t('noService')),
+          ...services.map(s => h('div', { className:'di-provider', key:s.id },
+            h('div', null, s.name, h('small', null, configured(keyFor(s).status) ? s.roles.map(r => t(r)).join(' / ') : t(keyFor(s).status))),
+            button(t('edit'), () => open(s), { name:'edit-' + s.id, disabled, 'aria-label':t('edit') + ' ' + s.name }))),
+          h(ModelPreview, { t, active, loading:waiting }),
+          editor && h(Editor, { initial:editor, setup, credentials, revision, close, commit, busy, error, t, refresh }));
+      }
+      function SettingsCard({ form, credentials, t }) {
+        const snapshot = React.useSyncExternalStore(form.subscribe, form.getSnapshot);
+        if (snapshot.status !== 'ready') return h('p', { role:'status' }, t(snapshot.status === 'loading' ? 'loading' : 'unavailable'));
+        let setup;
+        try { setup = parseSetup(snapshot.value ?? {}); } catch { return notice(t('invalid')); }
+        return h(React.Fragment, null, h('style', null, css), h(Panel, { form, snapshot, setup, credentials, t }));
+      }
+      const version = window.__DSH_BOOT__?.release?.version;
+      const legacy = !version || /^v?0\.3\./.test(version);
       return {
-        own: `DSH_INTAKE_${tool.kind.toUpperCase()}_${slot}_API_KEY`,
-        ...(!explicit && { legacy: `DSH_INTAKE_${slot}_API_KEY` }),
-        ...(base === OFFICIAL && { shared: SHARED_REF }),
+        inject:['slots','locale','configForms','remote',legacy ? 'remote.credentials' : 'remote:credentials'],
+        apply(ctx) {
+          ctx.effect(() => ctx.locale.register(locale, { en, zh }), 'dsh-intake: settings locale');
+          const scope = ctx.configForms.get(namespace);
+          const form = {
+            subscribe:listener => scope.subscribe(listener),
+            getSnapshot:() => scope.getSnapshot(),
+            mutate:(ops, revision) => scope.mutate(ops, revision),
+          };
+          const credentials = {
+            describe:refs => ctx.remote.credentials.describe(refs),
+            set:(ref, value) => ctx.remote.credentials.set(ref, value),
+            unset:ref => ctx.remote.credentials.unset(ref),
+            subscribe(listener) {
+              const update = ctx.remote.$on('credentials/reference-updated', listener);
+              const reset = ctx.on('connection/reset', listener);
+              return () => { update(); reset(); };
+            },
+          };
+          const slot = 'plugins.bundle.config';
+          ctx.effect(() => ctx.slots.inject(slot, () => ctx.slots.register({ name:slot, id:namespace, key:namespace, locale },
+            props => h(SettingsCard, { form, credentials, t:props.t }))), 'dsh-intake: settings panel');
+        },
       };
     }
-    const en = {
-      audioEnabled: 'Audio transcription',
-      audioEnabledHint: 'Let the model transcribe audio files.',
-      documentEnabled: 'Document reading',
-      documentEnabledHint: 'Let the model extract text or answer questions about text and images.',
-      loading: 'Loading settings…',
-      unavailable: 'The plug-in settings are not available.',
-      readOnly: 'These settings are read-only.',
-      saveFailed: 'Could not save. Your changes are still here; try again.',
-      save: 'Save',
-      saving: 'Saving…',
-    };
-    const zh = {
-      audioEnabled: '音频转写',
-      audioEnabledHint: '允许模型转写音频文件。',
-      documentEnabled: '文档读取',
-      documentEnabledHint: '允许模型提取文字或结合图文回答问题。',
-      loading: '正在读取设置…',
-      unavailable: '暂时无法读取此插件的设置。',
-      readOnly: '这些设置为只读。',
-      saveFailed: '保存失败，改动仍保留在此处，可以重试。',
-      save: '保存',
-      saving: '正在保存…',
-    };
-    Object.assign(en, {
-      provider:'API provider', inherit:'Use existing/default address', connection:'API connection', invalidSaved:'Invalid saved address',
-      official:'DeepSeek official API', custom:'Custom API address', apiBase:'API base URL',
-      invalidBase:'Use an HTTPS base URL without credentials, queries, fragments, or an endpoint like /v1. HTTP is allowed for loopback.',
-      officialHint:'Files are sent only when the tool is called.', audioCustom:'Use a trusted DeepSeek ASR gateway. It receives the audio and API key.',
-      documentCustom:'Use a trusted DeepSeek document gateway. It receives files and the API key; visual Q&A also sends the question and relevant context.',
-      saveFirst:'Save the address before editing its key.', key:'API key', keyHint:'Stored in DSH credentials. Changing the address clears unsaved input.',
-      keyPlaceholder:'Enter an API key', keyLoading:'Reading key status…', keyUnavailable:'Could not read key status.',
-      keyMissing:'No key configured.', keyConfigured:'Tool-specific key configured.', keyLegacy:'Using the previous Intake key.', keyShared:'Using the shared DeepSeek key.',
-      keyReadOnly:'This key is read-only.', keyInvalid:'Use printable ASCII characters only, with no spaces.',
-      keySave:'Save key', keyRemove:'Remove saved key', keyRefresh:'Refresh key status',
-      keySaved:'Key saved.', keyRemoved:'Tool key removed.', keyFailed:'Could not confirm the key change. Check its status before retrying.',
-    });
-    Object.assign(zh, {
-      provider:'API 提供方', inherit:'沿用默认设置', connection:'API 连接', invalidSaved:'已保存的地址无效',
-      official:'DeepSeek 官方 API', custom:'自定义 API 地址', apiBase:'API 基础地址',
-      invalidBase:'请填写 HTTPS 基础地址，不含登录信息、查询参数、片段或 /v1 等接口后缀。本机回环可使用 HTTP。',
-      officialHint:'仅在调用工具时发送文件。', audioCustom:'请使用可信且兼容 DeepSeek ASR 的网关，音频和密钥会发送至该地址。',
-      documentCustom:'请使用可信且兼容 DeepSeek 文档接口的网关。文件和密钥会发送至该地址，图文问答还会发送问题及相关上下文。',
-      saveFirst:'请先保存地址，再编辑密钥。', key:'API Key', keyHint:'密钥存入 DSH 凭据。更改地址会清除未保存的输入。',
-      keyPlaceholder:'输入 API Key', keyLoading:'正在读取密钥状态…', keyUnavailable:'暂时无法读取密钥状态。',
-      keyMissing:'未配置密钥。', keyConfigured:'已配置工具专用密钥。', keyLegacy:'正在沿用旧版听读密钥。', keyShared:'正在使用共享的 DeepSeek 密钥。',
-      keyReadOnly:'此密钥为只读。', keyInvalid:'只可使用不含空格的可打印 ASCII 字符。',
-      keySave:'保存密钥', keyRemove:'移除已保存的密钥', keyRefresh:'刷新密钥状态',
-      keySaved:'密钥已保存。', keyRemoved:'已移除工具专用密钥。', keyFailed:'无法确认密钥是否已更改，请检查状态后重试。',
-    });
-    const row = { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, minHeight: 36 };
-    const title = { fontSize: 14, fontWeight: 500, lineHeight: '20px', color: 'var(--dsw-alias-label-primary)' };
-    const hint = { margin: '4px 0 0', fontSize: 12, lineHeight: 1.5, color: 'var(--dsw-alias-label-tertiary)' };
-
-    function KeyCard({ base, tool, explicit, credentials, disabled, canWrite, t, id, lockKey }) {
-      const [view, setView] = React.useState({ status: 'loading' });
-      const [secret, setSecret] = React.useState('');
-      const [message, setMessage] = React.useState(null);
-      const [saving, setSaving] = React.useState(false);
-      const busy = React.useRef(false);
-      const [revision, refresh] = React.useState(0);
-      React.useEffect(() => credentials.subscribe(() => refresh(n => n + 1)), [credentials]);
-      React.useEffect(() => {
-        let cancelled = false;
-        (async () => {
-          try {
-            const refs = await keyRefs(base, tool, explicit);
-            const reply = await credentials.describe(Object.values(refs));
-            if (!reply?.ok || !reply.value?.[refs.own]) throw new Error();
-            if (!cancelled) setView({ status: 'ready', ref: refs.own, own: reply.value[refs.own],
-              legacy: refs.legacy && reply.value[refs.legacy], shared: refs.shared && reply.value[refs.shared] });
-          } catch {
-            if (!cancelled) setView({ status: 'error' });
-          }
-        })();
-        return () => { cancelled = true; };
-      }, [base, tool, explicit, credentials, revision]);
-      const token = secret.trim();
-      const invalid = Boolean(token && /[^\x21-\x7e]/.test(token));
-      const ready = view.status === 'ready';
-      const editable = !disabled && ready && view.own.writable && !saving;
-      const stored = ready && view.own.configured && view.own.source === 'file';
-      async function write(remove) {
-        if (busy.current || !editable || !canWrite(base) || (remove ? !stored || Boolean(secret) : !token || invalid)) return;
-        busy.current = true;
-        lockKey(true);
-        setSaving(true);
-        setMessage(null);
-        try {
-          const result = remove ? await credentials.unset(view.ref) : await credentials.set(view.ref, token);
-          setMessage(result?.ok ? (remove ? 'keyRemoved' : 'keySaved') : 'keyFailed');
-        } catch { setMessage('keyFailed'); }
-        finally {
-          setSecret('');
-          setView({ status: 'loading' });
-          refresh(n => n + 1);
-          setSaving(false);
-          busy.current = false;
-          lockKey(false);
-        }
-      }
-      const status = ready ? (view.own.configured ? 'keyConfigured' : view.legacy?.configured ? 'keyLegacy' : view.shared?.configured ? 'keyShared' : 'keyMissing') : view.status === 'error' ? 'keyUnavailable' : 'keyLoading';
-      const secondary = 'dsh-intake-save dsh-intake-secondary';
-      return h('form', { className: 'dsh-intake-endpoint', onSubmit: event => { event.preventDefault(); return write(false); } },
-        h('label', { htmlFor: `${id}-key`, style: title }, t('key')),
-        h('input', { id: `${id}-key`, className: 'dsh-intake-input', type: 'password', value: secret, placeholder: t('keyPlaceholder'),
-          autoComplete: 'new-password', autoCapitalize: 'none', spellCheck: false, disabled: !editable,
-          'aria-describedby': `${id}-key-hint ${id}-key-status${invalid ? ` ${id}-key-error` : ''}`, 'aria-invalid': invalid || undefined,
-          onChange: event => { setSecret(event.target.value); setMessage(null); } }),
-        h('p', { id: `${id}-key-hint`, style: hint }, t('keyHint')),
-        h('p', { id: `${id}-key-status`, role: 'status', style: hint }, t(status), ready && !view.own.writable ? ` ${t('keyReadOnly')}` : null),
-        invalid ? h('p', { id: `${id}-key-error`, className: 'dsh-intake-failed' }, t('keyInvalid')) : null,
-        message ? h('p', { role: 'status', style: hint, className: message === 'keyFailed' ? 'dsh-intake-failed' : undefined }, t(message)) : null,
-        h('div', { className: 'dsh-intake-actions' },
-          h('button', { type: 'submit', className: secondary, disabled: !editable || !token || invalid }, t(saving ? 'saving' : 'keySave')),
-          stored ? h('button', { type: 'button', className: secondary, disabled: !editable || Boolean(secret), onClick: () => write(true) }, t('keyRemove')) : null,
-          view.status === 'error' ? h('button', { type: 'button', className: secondary, onClick: () => { setView({ status: 'loading' }); refresh(n => n + 1); } }, t('keyRefresh')) : null,
-        ),
-      );
-    }
-
-    function ToolGroup({ tool, snapshot, form, credentials, t }) {
-      const id = React.useId();
-      const [draft, setDraft] = React.useState(null);
-      const [saving, setSaving] = React.useState(false);
-      const [failed, setFailed] = React.useState(false);
-      const inFlight = React.useRef(false);
-      const [keyBusy, setKeyBusy] = React.useState(false);
-      const keyInFlight = React.useRef(false);
-      const lockKey = value => { keyInFlight.current = value; setKeyBusy(value); };
-      const writable = snapshot.writable;
-      const saved = connection(snapshot.value, tool);
-      const savedMode = !saved.explicit ? 'inherit' : saved.base === OFFICIAL ? 'official' : 'custom';
-      const savedText = saved.base ?? (typeof saved.raw === 'string' ? saved.raw : '');
-      const savedEnabled = snapshot.value?.[tool.enabled] !== false;
-      const mode = draft?.address?.mode ?? savedMode;
-      const baseText = draft?.address?.text ?? (mode === 'custom' ? savedText : '');
-      const nextBase = mode === 'inherit' ? '' : mode === 'official' ? OFFICIAL : baseText.trim() && normalizeBase(baseText);
-      const invalidBase = mode === 'custom' && (!nextBase || nextBase === OFFICIAL);
-      const addressDirty = Boolean(draft?.address && (mode !== savedMode || (mode === 'custom' && nextBase !== saved.base)));
-      const enabled = draft?.enabled ?? savedEnabled;
-      const dirty = enabled !== savedEnabled || addressDirty;
-      const invalidDraft = addressDirty && invalidBase;
-      const draftDestination = mode === 'inherit' ? connection({ apiBaseUrl: snapshot.value?.apiBaseUrl }, tool).base : nextBase;
-      const customDestination = mode === 'custom' || (draftDestination && draftDestination !== OFFICIAL);
-      const guarded = !writable || saving || keyBusy;
-      React.useEffect(() => {
-        if (!draft || saving) return;
-        const address = addressDirty ? draft.address : undefined;
-        const nextEnabled = draft.enabled !== savedEnabled ? draft.enabled : undefined;
-        if (address === draft.address && nextEnabled === draft.enabled) return;
-        setDraft(current => current !== draft ? current : address || nextEnabled !== undefined
-          ? { ...draft, address, enabled: nextEnabled } : null);
-      }, [draft, addressDirty, savedEnabled, saving]);
-      function editAddress(mode, text) {
-        if (!writable || inFlight.current || keyInFlight.current) return;
-        const next = mode === 'custom' && text.trim() && normalizeBase(text);
-        const address = mode === savedMode && (mode !== 'custom' || (next && next === saved.base)) ? undefined : { mode, text };
-        setFailed(false);
-        setDraft(previous => address || previous?.enabled !== undefined
-          ? { enabled: previous?.enabled, address, revision: previous?.revision ?? snapshot.revision } : null);
-      }
-      function editEnabled() {
-        if (!writable || inFlight.current || keyInFlight.current) return;
-        const next = !enabled;
-        setFailed(false);
-        setDraft(previous => next !== savedEnabled || previous?.address
-          ? { address: previous?.address, enabled: next === savedEnabled ? undefined : next, revision: previous?.revision ?? snapshot.revision } : null);
-      }
-      async function save(event) {
-        event.preventDefault();
-        if (!dirty || invalidDraft || !writable || inFlight.current || keyInFlight.current) return;
-        const ops = [];
-        if (enabled !== savedEnabled) ops.push({ op: 'set', path: [tool.enabled], value: enabled });
-        if (addressDirty) ops.push({ op: 'set', path: [tool.address], value: nextBase });
-        inFlight.current = true;
-        setSaving(true);
-        setFailed(false);
-        try {
-          if (await form.mutate(ops, draft.revision)) { setDraft(null); return; }
-        } catch { /* Read the latest host revision before a deliberate retry. */ }
-        finally { inFlight.current = false; setSaving(false); }
-        setDraft(previous => previous && { ...previous, revision: form.getSnapshot().revision });
-        setFailed(true);
-      }
-      const sectionTitle = `${id}-title`;
-      const groupFormId = `${id}-settings`;
-      return h('section', { className: 'dsh-intake-group', 'aria-labelledby': sectionTitle, 'data-tool': tool.kind },
-        h('div', { style: row },
-          h('label', { htmlFor: `${id}-switch`, id: sectionTitle, style: title }, t(tool.enabled)),
-          h('button', { id: `${id}-switch`, className: 'dsh-intake-switch', type: 'button', role: 'switch',
-            'aria-checked': enabled, 'aria-describedby': `${id}-hint`, disabled: guarded, onClick: editEnabled },
-          h('span', { className: 'dsh-intake-track', 'aria-hidden': true }, h('span', { className: 'dsh-intake-thumb' }))),
-        ),
-        h('p', { id: `${id}-hint`, style: hint }, t(`${tool.enabled}Hint`)),
-        h('details', { className: 'dsh-intake-details' },
-          h('summary', { className: 'dsh-intake-summary', 'aria-labelledby': `${sectionTitle} ${id}-connection`, 'aria-describedby': `${id}-saved` },
-            h('span', { id: `${id}-connection` }, t('connection')),
-            h('span', { id: `${id}-saved`, className: 'dsh-intake-address' }, saved.base ?? t('invalidSaved'))),
-          h('form', { id: groupFormId, className: 'dsh-intake-form', onSubmit: save },
-            h('label', { htmlFor: `${id}-provider`, style: title }, t('provider')),
-            h('select', { id: `${id}-provider`, className: 'dsh-intake-input', value: mode, disabled: guarded,
-              'aria-describedby': `${id}-provider-hint`, onChange: event => editAddress(event.target.value, baseText) },
-              ...['inherit', 'official', 'custom'].map(option => h('option', { key: option, value: option }, t(option)))),
-            h('p', { id: `${id}-provider-hint`, style: hint }, t(customDestination ? `${tool.kind}Custom` : 'officialHint')),
-            mode === 'custom' ? h('div', { className: 'dsh-intake-endpoint' },
-              h('label', { htmlFor: `${id}-base`, style: title }, t('apiBase')),
-              h('input', { id: `${id}-base`, className: 'dsh-intake-input', type: 'text', inputMode: 'url', value: baseText,
-                placeholder: 'https://gateway.example.com', autoComplete: 'off', autoCapitalize: 'none', spellCheck: false,
-                disabled: guarded, 'aria-invalid': invalidBase || undefined,
-                'aria-describedby': invalidBase ? `${id}-base-error` : undefined,
-                onChange: event => editAddress('custom', event.target.value) }),
-              invalidBase ? h('p', { id: `${id}-base-error`, style: hint }, t('invalidBase')) : null,
-            ) : null,
-          ),
-          addressDirty ? h('p', { className: 'dsh-intake-endpoint', role: 'status' }, t('saveFirst'))
-            : saved.base ? h(KeyCard, { key: `${saved.explicit}:${saved.base}`, base: saved.base, tool, explicit: saved.explicit,
-              credentials, disabled: guarded, t, id, lockKey,
-              canWrite: base => {
-                const fresh = form.getSnapshot();
-                const actual = connection(fresh.value, tool);
-                return !inFlight.current && fresh.status === 'ready' && fresh.writable && actual.base === base && actual.explicit === saved.explicit;
-              } }) : null,
-        ),
-        writable && (dirty || saving || failed) ? h('div', { className: 'dsh-intake-footer' },
-          failed ? h('p', { className: 'dsh-intake-failed', role: 'status' }, t('saveFailed')) : null,
-          h('button', { type: 'submit', form: groupFormId, className: 'dsh-intake-save', disabled: !dirty || invalidDraft || guarded }, t(saving ? 'saving' : 'save')),
-        ) : null,
-      );
-    }
-
-    function SettingsCard({ form, credentials, t }) {
-      const snapshot = React.useSyncExternalStore(form.subscribe, form.getSnapshot);
-      if (snapshot.status !== 'ready') return h(React.Fragment, null, h('style', null, css),
-        h('p', { className: 'dsh-intake-notice', role: 'status' }, t(snapshot.status === 'loading' ? 'loading' : 'unavailable')));
-      return h(React.Fragment, null, h('style', null, css),
-        snapshot.writable ? null : h('p', { className: 'dsh-intake-notice', role: 'status' }, t('readOnly')),
-        ...tools.map(tool => h(ToolGroup, { key: tool.kind, tool, snapshot, form, credentials, t })),
-      );
-    }
-
-    // DSH 0.3 needs dotted keys; 0.4 also accepts them on unversioned builds.
-    const version = window.__DSH_BOOT__?.release?.version;
-    const legacy = !version || /^v?0\.3\./.test(version);
-    return {
-      inject: ['slots', 'locale', 'configForms', 'remote', legacy ? 'remote.credentials' : 'remote:credentials'],
-      apply(ctx) {
-        ctx.effect(() => ctx.locale.register(locale, { en, zh }), 'dsh-intake: settings locale');
-        const scope = ctx.configForms.get(namespace);
-        const form = {
-          subscribe: (listener) => scope.subscribe(listener),
-          getSnapshot: () => scope.getSnapshot(),
-          mutate: (ops, revision) => scope.mutate(ops, revision),
-        };
-        const credentials = {
-          describe: refs => ctx.remote.credentials.describe(refs),
-          set: (ref, value) => ctx.remote.credentials.set(ref, value),
-          unset: ref => ctx.remote.credentials.unset(ref),
-          subscribe(listener) {
-            const update = ctx.remote.$on('credentials/reference-updated', listener);
-            const reset = ctx.on('connection/reset', listener);
-            return () => { update(); reset(); };
-          },
-        };
-        const slot = 'plugins.bundle.config';
-        ctx.effect(() => ctx.slots.inject(slot, () => ctx.slots.register({
-          name: slot,
-          id: namespace,
-          key: namespace,
-          locale,
-        }, (props) => h(SettingsCard, { form, credentials, t: props.t }))), 'dsh-intake: settings panel');
-      },
-    };
   },
 });

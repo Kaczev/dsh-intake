@@ -6,6 +6,7 @@ import { DEFAULT_API_BASE } from './connection.js';
 export const name = 'dsh-intake';
 export const inject = ['tools', 'agents', 'fs', 'workingDirectory', 'sandboxPolicy', 'credentials', 'systemPrompt'];
 export const Config = Schema.object({
+  setup: Schema.string().default('').volatile().description('Intake service profiles and default routes (JSON, without credentials).'),
   audioEnabled: Schema.boolean().default(true).volatile().description('Offer the audio transcription tool.'),
   documentEnabled: Schema.boolean().default(true).volatile().description('Offer the document reading tool.'),
   audioApiBaseUrl: Schema.string().default('').volatile().description('Audio transcription API base URL. Empty inherits the previous shared address.'),
@@ -14,5 +15,5 @@ export const Config = Schema.object({
 });
 
 export function apply(ctx, config) {
-  registerIntake(ctx, config, defineTool);
+  return registerIntake(ctx, config, defineTool);
 }

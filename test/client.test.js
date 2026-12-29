@@ -3,20 +3,21 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import vm from 'node:vm';
 import { webcrypto } from 'node:crypto';
-import { normalizeApiBase, credentialRefFor } from '../src/connection.js';
+import { parseSetup, presets, refsFor } from '../src/shared.js';
 
-const artifact = await readFile(new URL('../client.js', import.meta.url), 'utf8');
+const shared = await readFile(new URL('../src/shared.js', import.meta.url), 'utf8');
+const artifact = (await readFile(new URL('../client.js', import.meta.url), 'utf8'))
+  .replace('/* INTAKE_SHARED */', () => shared.replace(/^export /gm, ''));
 
-function fixture({ language = 'zh', writable = true, status = 'ready', value = {}, commit, describe, set = () => ({ ok: true }), unset = () => ({ ok: true }) } = {}) {
-  let module, registration, renderSlot, dictionaries;
+// Exercise the settings state machine against the existing slot and RPC fixture, without a DSH profile.
+function fixture({ language = 'zh', version = '0.4.0-rc.1', writable = true, status = 'ready', value = {}, commit,
+  describe, configured = [], set, unset } = {}) {
+  let module, registration, renderSlot, dictionaries, onKeys;
   let snapshot = { status, writable, value, revision: 4 };
-  let cursor = 0;
-  let hooks = [];
+  let cursor = 0, hooks = [];
+  const stored = new Set(configured);
   const mounted = new Map();
-  const effects = [], remoteCalls = [];
-  const calls = [];
-  const released = [];
-  const disposers = [];
+  const effects = [], remoteCalls = [], calls = [], released = [], disposers = [];
   const React = {
     Fragment: Symbol('Fragment'),
     useId: () => 'id-' + activePath.replaceAll('/', '-'),
@@ -37,47 +38,48 @@ function fixture({ language = 'zh', writable = true, status = 'ready', value = {
       const state = hooks[index];
       if (state && deps.every((dep, i) => dep === state.deps[i])) return;
       const owner = hooks;
-      effects.push(() => { state?.cleanup?.(); owner[index] = { deps, cleanup: effect() }; });
+      effects.push(() => { state?.cleanup?.(); owner[index] = { deps, cleanup:effect() }; });
     },
   };
-  const { URL, TextEncoder } = globalThis;
-  vm.runInNewContext(artifact, { URL, TextEncoder, crypto: webcrypto, window: { __DSH_BOOT__: { release: { version: '0.4.0-rc.1' } }, __ModuleLoader__: { load: (value) => { module = value; } } } });
+  vm.runInNewContext(artifact, { URL, TextEncoder, crypto:webcrypto, window:{ __DSH_BOOT__:{ release:{ version } }, __ModuleLoader__:{ load:v => { module = v; } } } });
   assert.equal(module.id, 'dsh-intake');
-  const client = module.factory((id) => {
-    assert.equal(id, 'react');
-    return React;
-  });
+  const client = module.factory(id => { assert.equal(id,'react'); return React; });
   const scope = {
     subscribe() {},
-    getSnapshot: () => snapshot,
+    getSnapshot:() => snapshot,
     async mutate(ops, revision) {
       const operations = structuredClone(ops);
-      calls.push({ ops: operations, revision });
-      if (commit) return commit(operations, (changes) => { snapshot = { ...snapshot, ...changes }; });
-      snapshot = { ...snapshot, value: { ...snapshot.value, ...Object.fromEntries(operations.map((op) => [op.path[0], op.value])) }, revision: snapshot.revision + 1 };
+      calls.push({ ops:operations, revision });
+      if (commit) return commit(operations, changes => { snapshot = { ...snapshot,...changes }; });
+      assert.equal(revision, snapshot.revision);
+      assert.equal(operations.length,1);
+      assert.deepEqual(operations[0].path,['setup']);
+      assert.equal(operations[0].op,'set');
+      snapshot = { ...snapshot, value:{ ...snapshot.value, setup:operations[0].value }, revision:snapshot.revision + 1 };
       return true;
     },
   };
-  assert.ok(client.inject.includes('remote:credentials'));
+  assert.ok(client.inject.includes(version.startsWith('0.3') ? 'remote.credentials' : 'remote:credentials'));
   client.apply({
     effect(effect) { disposers.push(effect()); },
-    configForms: { get(ns) { assert.equal(ns, 'dsh-intake'); return scope; } },
-    on(event) { assert.equal(event, 'connection/reset'); return () => {}; },
-    remote: {
-      $on(event) { assert.equal(event, 'credentials/reference-updated'); return () => {}; },
-      credentials: {
+    configForms:{ get(ns) { assert.equal(ns,'dsh-intake'); return scope; } },
+    on(event) { assert.equal(event,'connection/reset'); return () => {}; },
+    remote:{
+      $on(event, listener) { assert.equal(event,'credentials/reference-updated'); onKeys = listener; return () => {}; },
+      credentials:{
         describe(refs) {
-          refs = [...refs]; remoteCalls.push(['describe', refs]);
-          return describe?.(refs) ?? { ok: true, value: Object.fromEntries(refs.map(ref => [ref, { configured: false, writable: true }])) };
+          refs = [...refs]; remoteCalls.push(['describe',refs]);
+          return describe?.(refs) ?? { ok:true, value:Object.fromEntries(refs.map(ref => [ref,
+            { configured:stored.has(ref), source:'file', writable:true, masked:'DO-NOT-RENDER' }])) };
         },
-        set(ref, value) { remoteCalls.push(['set', ref, value]); return set(ref, value); },
-        unset(ref) { remoteCalls.push(['unset', ref]); return unset(ref); },
+        set(ref, token) { remoteCalls.push(['set',ref,token]); if (set) return set(ref,token); stored.add(ref); return { ok:true }; },
+        unset(ref) { remoteCalls.push(['unset',ref]); if (unset) return unset(ref); stored.delete(ref); return { ok:true }; },
       },
     },
-    locale: { register(ns, value) { assert.equal(ns, 'settings.intake'); dictionaries = value; return () => released.push('locale'); } },
-    slots: {
-      inject(name, callback) { assert.equal(name, 'plugins.bundle.config'); return callback(); },
-      register(options, view) { registration = options; renderSlot = view; return () => released.push('panel'); },
+    locale:{ register(ns, value) { assert.equal(ns,'settings.intake'); dictionaries=value; return () => released.push('locale'); } },
+    slots:{
+      inject(name, callback) { assert.equal(name,'plugins.bundle.config'); return callback(); },
+      register(options, view) { registration=options; renderSlot=view; return () => released.push('panel'); },
     },
   });
   let activePath = '';
@@ -87,203 +89,227 @@ function fixture({ language = 'zh', writable = true, status = 'ready', value = {
       if (!node?.children) return node;
       if (typeof node.type === 'function') {
         const key = `${path}/${node.props.key ?? node.type.name}`;
-        active.add(key);
-        activePath = key;
-        if (!mounted.has(key)) mounted.set(key, []);
-        hooks = mounted.get(key); cursor = 0;
-        return expand(node.type(node.props), key);
+        active.add(key); activePath=key;
+        if (!mounted.has(key)) mounted.set(key,[]);
+        hooks=mounted.get(key); cursor=0;
+        return expand(node.type(node.props),key);
       }
-      return { ...node, children: node.children.map((child, index) => expand(child, `${path}/${index}`)) };
+      return { ...node, children:node.children.map((child,index) => expand(child,`${path}/${index}`)) };
     }
-    const tree = expand(renderSlot({ view: 'page', t: key => dictionaries[language][key] }), 'root');
-    for (const [key, state] of mounted) if (!active.has(key)) {
+    const tree = expand(renderSlot({ view:'page', t:key => { assert.ok(dictionaries[language][key], key); return dictionaries[language][key]; } }), 'root');
+    for (const [key,state] of mounted) if (!active.has(key)) {
       state.forEach(entry => entry?.cleanup?.()); mounted.delete(key);
     }
     effects.splice(0).forEach(callback => callback());
-    const visit = node => node?.children ? [node, ...node.children.flatMap(visit)] : [];
-    const submit = target => target?.props.onSubmit?.({ preventDefault() {} });
-    return Object.fromEntries(tree.children.filter(node => node?.type === 'section').map(group => {
-      const all = visit(group);
-      const toggle = all.find(node => node.props?.role === 'switch');
-      const label = all.find(node => node.type === 'label' && node.props.htmlFor === toggle.props.id);
-      const [form, keyPanel] = all.filter(node => node.type === 'form');
-      const footer = all.find(node => node.props?.className === 'dsh-intake-footer');
-      return [group.props['data-tool'], {
-        group, toggle, label, summary: all.find(node => node.type === 'summary'),
-        save: footer?.children[1], error: footer?.children[0], submit: () => submit(form),
-        provider: all.find(node => node.type === 'select'), base: all.find(node => node.type === 'input' && node.props.type === 'text'),
-        secret: all.find(node => node.type === 'input' && node.props.type === 'password'),
-        keyPanel, keyActions: all.find(node => node.props?.className === 'dsh-intake-actions'), submitKey: () => submit(keyPanel),
-      }];
-    }));
+    const visit = node => node?.children ? [node,...node.children.flatMap(visit)] : [];
+    const all = visit(tree);
+    const field = name => all.find(el => el.props?.name === name);
+    const first = type => all.find(el => el.type === type);
+    return {
+      all, field, first, text:JSON.stringify(tree), preview:first('pre')?.children[0],
+      key:all.find(el => el.props?.type === 'password'),
+      click:name => field(name).props.onClick(),
+      change:(name,v) => field(name).props.onChange({ target:{ value:v, checked:v } }),
+      submit:() => first('form').props.onSubmit({ preventDefault() {} }),
+    };
   }
-  return { calls, remoteCalls, registration, render, released, update: changes => { snapshot = { ...snapshot, ...changes }; }, dispose: () => disposers.reverse().forEach(fn => fn()) };
+  async function ready() {
+    for (let i=0; i<50; i++) {
+      const view = render();
+      if (!view.preview?.includes('正在读取') && !view.preview?.includes('Loading') && !view.key?.props.placeholder.includes('正在读取')) return view;
+      await new Promise(resolve => setTimeout(resolve, 3));
+    }
+    assert.fail('Credential status did not settle');
+  }
+  return { calls, remoteCalls, registration, render, ready, released, stored,
+    notify:() => onKeys(), setup:() => parseSetup(snapshot.value), update:changes => { snapshot={ ...snapshot,...changes }; },
+    dispose:() => disposers.reverse().forEach(fn => fn()) };
 }
 
-const type = (widget, value) => widget.props.onChange({ target: { value } });
-const button = (panel, index) => panel.keyActions.children[index];
-const tick = () => new Promise(resolve => setTimeout(resolve, 5));
-async function keyReady(rig, kind) {
-  for (let i = 0; i < 40; i++) {
-    const panel = rig.render()[kind];
-    if (panel?.secret && !panel.secret.props.disabled) return panel;
-    await tick();
+const typeKey = (view, value) => view.key.props.onChange({ target:{ value } });
+const presetIndex = protocol => String(presets.findIndex(p => p.protocol === protocol));
+const sharedKey = 'DEEPSEEK_API_KEY';
+
+test('both DSH credential injection forms, bilingual, compact four roles and no tool without credentials', async () => {
+  const rig = fixture();
+  const view = await rig.ready();
+  assert.equal(rig.registration.key,'dsh-intake');
+  assert.equal(rig.registration.locale,'settings.intake');
+  assert.equal(view.field('ocr').props['aria-label'],'文字识别');
+  assert.equal(view.field('asr').props.value,'legacy-audio');
+  assert.match(view.preview,/不注册 intake/);
+  assert.equal(view.all.filter(el => el.props?.role === 'tooltip').length,4);
+  const english = await fixture({ version:'0.3.2', language:'en' }).ready();
+  assert.equal(english.field('qa').props['aria-label'],'Visual Q&A');
+  assert.match(english.preview,/No services/);
+  rig.dispose(); assert.deepEqual(rig.released,['panel','locale']);
+});
+
+test('dynamic preview uses actual defaults and shared key updates; question remains exportable', async () => {
+  const rig = fixture({ configured:[sharedKey] });
+  assert.match((await rig.ready()).preview,/transcribe audio/);
+  await rig.render().click('off');
+  assert.match(rig.render().preview,/不注册 intake/);
+  await rig.render().change('qa','legacy-document');
+  assert.match(rig.render().preview,/question \(必填\)/);
+  assert.match(rig.render().preview,/output_path/);
+  assert.doesNotMatch(rig.render().preview,/transcribe audio/);
+  assert.deepEqual(rig.calls.map(x => x.revision),[4,5]);
+  rig.stored.clear(); rig.notify();
+  assert.match((await rig.ready()).preview,/不注册 intake/);
+});
+
+test('legacy custom inheritance, writable own key only, route changes clear staged secrets', async () => {
+  const base = 'https://example.com/api';
+  const rig = fixture({ value:{ apiBaseUrl:base+'/', documentApiBaseUrl:base } });
+  const [doc,audio] = rig.setup().services;
+  const refs = await refsFor(audio);
+  assert.equal(refs.own,'DSH_INTAKE_AUDIO_CUSTOM_37C82AD45A5353188D3B3DBFED2E808B_API_KEY');
+  assert.equal((await refsFor(doc)).legacy,undefined);
+  rig.stored.add(refs.legacy);
+  rig.render().click('edit-legacy-audio');
+  const old = await rig.ready();
+  assert.equal(old.key.props.placeholder,'沿用旧版听读密钥');
+  assert.doesNotMatch(old.text,/DO-NOT-RENDER|移除已保存的密钥/);
+  typeKey(old,'private-key-test');
+  rig.render().change('base','https://elsewhere.example');
+  assert.equal((await rig.ready()).key.props.value,'');
+  await rig.render().submit();
+  assert.equal(rig.setup().services[1].inheritLegacy,false);
+  assert.equal(rig.remoteCalls.filter(([op]) => op === 'set').length,0);
+  rig.render().click('edit-legacy-audio');
+  typeKey(await rig.ready(),'other-key-test');
+  await rig.render().submit();
+  const { own } = await refsFor(rig.setup().services[1]);
+  assert.deepEqual(rig.remoteCalls.at(-1),['set',own,'other-key-test']);
+  assert.doesNotMatch(JSON.stringify(rig.calls),/private-key-test|other-key-test/);
+  assert.notEqual(JSON.parse(rig.calls[0].ops[0].value).revision,JSON.parse(rig.calls[1].ops[0].value).revision);
+  rig.render().click('edit-legacy-audio');
+  const saved = await rig.ready();
+  assert.equal(saved.key.props.placeholder,'已配置密钥');
+  saved.all.find(n => n.type === 'label' && n.children.includes('移除已保存的密钥')).children[0].props.onChange({ target:{ checked:true } });
+  await rig.render().submit();
+  assert.deepEqual(rig.remoteCalls.at(-1),['unset',own]);
+  assert.ok(rig.stored.has(refs.legacy));
+});
+
+test('new presets fill only open roles; replacing an existing default requires selection', async () => {
+  const rig = fixture({ value:{ audioEnabled:false }, configured:[sharedKey] });
+  rig.render().click('add');
+  rig.render().change('preset',presetIndex('paddle'));
+  const add = await rig.ready();
+  assert.equal(add.field('default-ocr').props.checked,false);
+  assert.equal(add.field('role-asr'),undefined);
+  add.change('default-ocr',true);
+  typeKey(rig.render(),'new-test-key');
+  await rig.render().submit();
+  const { defaults,services } = rig.setup();
+  assert.equal(defaults.ocr,services[2].id);
+  assert.equal(defaults.doc,'legacy-document');
+  assert.match(services[2].id,/^[a-f0-9-]{36}$/);
+  assert.equal(rig.remoteCalls.at(-1)[1],(await refsFor(services[2])).own);
+  rig.render().click('add');
+  rig.render().change('preset',presetIndex('whisper'));
+  assert.equal(rig.render().field('default-asr').props.checked,true);
+  rig.render().click('cancel');
+  assert.equal(rig.calls.length,1);
+  rig.render().click('edit-' + defaults.ocr);
+  rig.render().click('remove');
+  assert.equal(rig.calls.length,1);
+  await rig.render().click('remove');
+  assert.equal(rig.setup().defaults.ocr,'');
+  assert.equal(rig.setup().services.length,2);
+});
+
+test('on first setup, unconfigured legacy defaults yield to the new preset, but explicit assignments are retained', async () => {
+  const rig = fixture();
+  (await rig.ready()).click('add');
+  rig.render().change('preset',presetIndex('baidu-ocr'));
+  const add = await rig.ready();
+  assert.equal(add.field('default-ocr').props.checked,true);
+  typeKey(add,'discarded-key');
+  rig.render().change('route','/ocr');
+  assert.equal((await rig.ready()).key.props.value,'');
+  await rig.render().submit();
+  assert.equal(rig.setup().defaults.ocr,rig.setup().services[2].id);
+  assert.equal(rig.remoteCalls.filter(([op]) => op === 'set').length,0);
+  (await rig.ready()).click('add');
+  rig.render().change('preset',presetIndex('paddle'));
+  assert.equal(rig.render().field('default-ocr').props.checked,false);
+});
+
+test('failed credential reads cannot authorize an implicit switch or expose stale key data', async () => {
+  const rig = fixture({ describe:() => ({ ok:false }) });
+  const panel = await rig.ready();
+  assert.match(panel.text,/无法读取凭据状态/);
+  panel.click('add');
+  const editor = await rig.ready();
+  assert.equal(editor.field('default-qa').props.checked,false);
+  assert.equal(editor.key.props.disabled,true);
+});
+
+test('custom HTTP knows binary limitations, no-auth local services, poll paths and invalid addresses', async () => {
+  const rig = fixture({ value:{ audioEnabled:false, documentEnabled:false } });
+  rig.render().click('add');
+  rig.render().change('preset',presetIndex('custom'));
+  rig.render().change('auth','none');
+  rig.render().change('encoding','binary');
+  assert.equal(rig.render().field('role-qa'),undefined);
+  assert.equal(rig.render().key,undefined);
+  for (const bad of ['http://example.com','https://@example.com','https://example.com?key=x','https://example.com#abc','https:\\example.com']) {
+    rig.render().change('base',bad); await rig.render().submit();
+    assert.equal(rig.calls.length,0);
   }
-  assert.fail(`credential status for ${kind} did not become ready`);
-}
-
-test('two compact locale-aware groups default enabled and address summaries identify the tool', () => {
-  const rig = fixture();
-  const { audio, document } = rig.render();
-  assert.equal(rig.registration.key, 'dsh-intake');
-  assert.equal(rig.registration.locale, 'settings.intake');
-  assert.deepEqual([audio.label.children[0], document.label.children[0]], ['音频转写', '文档读取']);
-  assert.equal(fixture({ language: 'en' }).render().document.label.children[0], 'Document reading');
-  for (const panel of [audio, document]) {
-    assert.equal(panel.toggle.props['aria-checked'], true);
-    assert.equal(panel.summary.props['aria-labelledby'].split(' ')[0], panel.label.props.id);
-    assert.equal(panel.summary.children[1].children[0], 'https://api.deepseek.com');
-    assert.equal(panel.provider.props.value, 'inherit');
-    assert.equal(panel.save, undefined);
-  }
-  assert.notEqual(audio.toggle.props.id, document.toggle.props.id);
-  rig.dispose();
-  assert.deepEqual(rig.released, ['panel', 'locale']);
+  rig.render().change('base','http://127.0.0.1:8000');
+  rig.render().change('pollRoute','/task');
+  await rig.render().submit(); assert.equal(rig.calls.length,0);
+  rig.render().change('pollRoute','/task/{task_id}');
+  rig.render().change('statusPath','data.status');
+  await rig.render().submit();
+  assert.equal(rig.setup().services[2].statusPath,'data.status');
+  assert.equal(rig.setup().defaults.qa,'');
+  assert.match((await rig.ready()).preview,/transcribe audio/);
+  assert.doesNotMatch(rig.render().preview,/visual questions/);
 });
 
-test('each tool independently commits its switch and address, with revision fencing', async () => {
-  const rig = fixture();
-  rig.render().document.toggle.props.onClick();
-  type(rig.render().audio.provider, 'custom');
-  type(rig.render().audio.base, ' HTTPS://example.com/api/ ');
-  rig.render().audio.toggle.props.onClick();
-  await rig.render().audio.submit();
-  assert.deepEqual(rig.calls, [{ revision: 4, ops: [
-    { op: 'set', path: ['audioEnabled'], value: false },
-    { op: 'set', path: ['audioApiBaseUrl'], value: 'https://example.com/api' },
-  ] }]);
-  assert.equal(rig.render().document.provider.props.value, 'inherit');
-  await rig.render().document.submit();
-  assert.deepEqual(rig.calls[1], { revision: 4, ops: [{ op: 'set', path: ['documentEnabled'], value: false }] });
+test('stale revisions and read-only settings prevent key and config mutation; failures retain edits', async () => {
+  const rig = fixture({ commit:() => false });
+  rig.render().click('edit-legacy-document');
+  rig.render().change('name','Pending');
+  await rig.render().submit();
+  assert.equal(rig.render().field('name').props.value,'Pending');
+  assert.match(rig.render().text,/保存失败/);
+  typeKey(await rig.ready(),'secret-1');
+  const stale = rig.render();
+  rig.update({ revision:5 });
+  await stale.submit();
+  assert.match(rig.render().text,/其他位置/);
+  assert.equal(rig.calls.length,1);
+  assert.equal(rig.remoteCalls.filter(([op]) => op !== 'describe').length,0);
+  const readonly = fixture({ writable:false });
+  readonly.render().click('add');
+  await readonly.render().click('off');
+  assert.equal(readonly.render().first('form'),undefined);
+  assert.deepEqual(readonly.calls,[]);
+  assert.equal(fixture({ status:'loading' }).render().field('add'),undefined);
+  assert.match(fixture({ value:{ setup:'bad json' } }).render().text,/配置格式/);
 });
 
-test('explicit official overrides inherited custom; reverting to inherit writes an empty override', async () => {
-  const rig = fixture({ value: { apiBaseUrl: 'https://legacy.example/api/' } });
-  const inherited = await keyReady(rig, 'audio');
-  assert.equal(inherited.summary.children[1].children[0], 'https://legacy.example/api');
-  type(inherited.provider, 'official');
-  assert.equal(rig.render().audio.secret, undefined);
-  await rig.render().audio.submit();
-  assert.deepEqual(rig.calls[0].ops, [{ op: 'set', path: ['audioApiBaseUrl'], value: 'https://api.deepseek.com' }]);
-  assert.equal(rig.render().document.summary.children[1].children[0], 'https://legacy.example/api');
-  type(rig.render().audio.provider, 'inherit');
-  await rig.render().audio.submit();
-  assert.deepEqual(rig.calls[1].ops, [{ op: 'set', path: ['audioApiBaseUrl'], value: '' }]);
-});
-
-test('invalid address drafts block only that group; canceled drafts cannot override external changes', async () => {
-  const rig = fixture();
-  type(rig.render().audio.provider, 'custom');
-  for (const bad of ['http://example.com', 'https://@example.com', 'https://example.com?', 'https://example.com#', 'https://example.com/anthropic/v1', 'https:\\\\example.com']) {
-    type(rig.render().audio.base, bad);
-    const panel = rig.render().audio;
-    assert.equal(panel.base.props['aria-invalid'], true, bad);
-    assert.equal(panel.save.props.disabled, true, bad);
-    await panel.submit();
-  }
-  assert.deepEqual(rig.calls, []);
-  rig.render().document.toggle.props.onClick();
-  await rig.render().document.submit();
-  assert.deepEqual(rig.calls[0].ops, [{ op: 'set', path: ['documentEnabled'], value: false }]);
-  type(rig.render().audio.provider, 'inherit');
-  assert.equal(rig.render().audio.save, undefined);
-  rig.update({ value: { audioApiBaseUrl: 'https://changed.example' } });
-  assert.equal(rig.render().audio.provider.props.value, 'custom');
-  assert.equal(rig.render().audio.base.props.value, 'https://changed.example');
-  assert.equal(rig.render().audio.save, undefined);
-});
-
-test('an address draft that converges with another writer does not reappear on a later update', () => {
-  const rig = fixture();
-  type(rig.render().audio.provider, 'custom');
-  type(rig.render().audio.base, 'https://same.example');
-  rig.update({ value: { audioApiBaseUrl: 'https://same.example' }, revision: 5 });
-  assert.equal(rig.render().audio.save, undefined);
-  rig.update({ value: { audioApiBaseUrl: 'https://later.example' }, revision: 6 });
-  const audio = rig.render().audio;
-  assert.equal(audio.base.props.value, 'https://later.example');
-  assert.equal(audio.save, undefined);
-});
-
-test('legacy custom keys are inherited only without an explicit override and only for that address', async () => {
-  const legacy = 'https://example.com/api';
-  const legacyRef = credentialRefFor(legacy);
-  const audioRef = credentialRefFor(legacy, 'audio');
-  const docRef = credentialRefFor(legacy, 'document');
-  assert.equal(audioRef, 'DSH_INTAKE_AUDIO_CUSTOM_37C82AD45A5353188D3B3DBFED2E808B_API_KEY');
-  const rig = fixture({ value: { apiBaseUrl: legacy + '/', documentApiBaseUrl: legacy }, describe: refs => ({ ok: true,
-    value: Object.fromEntries(refs.map(ref => [ref, { configured: ref === legacyRef, writable: true, source: 'file', masked: 'not rendered' }])) }) });
-  const audio = await keyReady(rig, 'audio');
-  const document = await keyReady(rig, 'document');
-  assert.match(JSON.stringify(audio.keyPanel), /沿用旧版听读密钥/);
-  assert.match(JSON.stringify(document.keyPanel), /未配置密钥/);
-  assert.equal(button(audio, 1), null);
-  assert.deepEqual(rig.remoteCalls.filter(call => call[0] === 'describe').map(call => call[1]).sort(), [[audioRef, legacyRef], [docRef]].sort());
-  assert.doesNotMatch(JSON.stringify(audio.keyPanel), /not rendered/);
-  type(audio.secret, 'test-audio'); await rig.render().audio.submitKey();
-  type(document.secret, 'test-document'); await rig.render().document.submitKey();
-  assert.deepEqual(rig.remoteCalls.filter(call => call[0] === 'set'), [['set', audioRef, 'test-audio'], ['set', docRef, 'test-document']]);
-});
-
-test('official shared fallback never exposes or removes a shared key; only own keys are writable', async () => {
-  const own = 'DSH_INTAKE_AUDIO_OFFICIAL_API_KEY';
-  let ownConfigured = false;
-  const rig = fixture({ describe: refs => ({ ok: true, value: Object.fromEntries(refs.map(ref => [ref,
-    { configured: ref === 'DEEPSEEK_API_KEY' || (ref === own && ownConfigured), source: 'file', writable: true }])) }),
-    set: () => { ownConfigured = true; return { ok: true }; }, unset: () => { ownConfigured = false; return { ok: true }; } });
-  let panel = await keyReady(rig, 'audio');
-  assert.match(JSON.stringify(panel.keyPanel), /使用共享的 DeepSeek 密钥/);
-  assert.equal(button(panel, 1), null);
-  assert.equal(panel.secret.props.type, 'password');
-  type(panel.secret, 'official-test'); await rig.render().audio.submitKey();
-  panel = await keyReady(rig, 'audio');
-  assert.equal(panel.secret.props.value, '');
-  assert.match(JSON.stringify(panel.keyPanel), /已配置工具专用密钥/);
-  await button(panel, 1).props.onClick();
-  assert.deepEqual(rig.remoteCalls.filter(call => call[0] !== 'describe'), [['set', own, 'official-test'], ['unset', own]]);
-  assert.match(JSON.stringify((await keyReady(rig, 'audio')).keyPanel), /使用共享的 DeepSeek 密钥/);
-});
-
-test('pending credential saves block address edits in that tool only; stale destination transitions cannot write', async () => {
-  let finish;
-  const rig = fixture({ set: () => new Promise(resolve => { finish = resolve; }) });
-  type((await keyReady(rig, 'audio')).secret, 'test-key');
-  const pending = rig.render().audio.submitKey();
-  assert.equal(rig.render().audio.provider.props.disabled, true);
-  assert.equal(rig.render().document.provider.props.disabled, false);
-  type(rig.render().audio.provider, 'custom');
-  assert.equal(rig.render().audio.provider.props.value, 'inherit');
-  finish({ ok: false, error: { message: 'should not render' } }); await pending;
-  const settled = await keyReady(rig, 'audio');
-  assert.equal(settled.secret.props.value, '');
-  assert.doesNotMatch(JSON.stringify(settled.keyPanel), /should not render|test-key/);
-  type(settled.secret, 'stale');
-  const old = rig.render().audio;
-  rig.update({ value: { audioApiBaseUrl: 'https://other.example' } });
-  await old.submitKey();
-  assert.equal(rig.remoteCalls.filter(call => call[0] === 'set').length, 1);
-});
-
-test('settings save failure retains the draft for a revision-fenced retry; read-only and loading do not write', async () => {
-  const rig = fixture({ commit: (_, update) => { update({ revision: 5 }); return false; } });
-  rig.render().audio.toggle.props.onClick();
-  await rig.render().audio.submit();
-  assert.match(rig.render().audio.error.children[0], /保存失败/);
-  await rig.render().audio.submit();
-  assert.equal(rig.calls[1].revision, 5);
-  const readonly = fixture({ writable: false });
-  readonly.render().audio.toggle.props.onClick();
-  await readonly.render().audio.submit();
-  assert.deepEqual(readonly.calls, []);
-  assert.deepEqual(fixture({ status:'loading' }).render(), {});
+test('credential save failures do not submit settings or expose server errors; duplicate actions locked', async () => {
+  let done;
+  const rig = fixture({ set:() => new Promise(resolve => { done=resolve; }) });
+  rig.render().click('edit-legacy-document');
+  const view = await rig.ready();
+  typeKey(view,'abc d'); await rig.render().submit();
+  assert.match(rig.render().text,/ASCII/);
+  typeKey(view,'private-test');
+  const next = rig.render();
+  const writing = next.submit();
+  await next.submit();
+  assert.equal(rig.render().field('base').props.disabled,true);
+  done({ ok:false, error:{ message:'PRIVATE ERROR' } }); await writing;
+  assert.equal(rig.calls.length,0);
+  assert.equal(rig.remoteCalls.filter(([op]) => op === 'set').length,1);
+  assert.doesNotMatch(rig.render().text,/private-test|PRIVATE ERROR/);
+  assert.match(rig.render().text,/无法确认密钥/);
 });

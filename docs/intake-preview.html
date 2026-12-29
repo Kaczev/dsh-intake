@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>听读 · 多服务设置原型</title>
+<style>
+:root{color-scheme:light dark;--bg:#fff;--fg:#22252b;--muted:#606774;--line:#e1e4ea;--fill:#f5f6f9;--accent:#285abe;--ok:#14745e;--warn:#a14c14}
+@media(prefers-color-scheme:dark){:root{--bg:#1a1b1e;--fg:#eeeef2;--muted:#adb3bf;--line:#36393f;--fill:#26282e;--accent:#9ebcff;--ok:#72d6bb;--warn:#ffc08f}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.55 system-ui,'Microsoft YaHei',sans-serif}main{max-width:666px;padding:clamp(14px,4vw,32px) 16px;margin:auto}button,input,select{font:inherit;color:inherit;min-width:0;accent-color:var(--accent)}button,select,summary,input[type=checkbox]{cursor:pointer}button{border:0;background:none;color:var(--accent);padding:5px 8px;border-radius:6px;font-size:13px}button:hover,summary:hover{background:var(--fill)}:focus-visible{outline:2px solid var(--accent);outline-offset:2px}header,.bar,.provider,footer{display:flex;align-items:center;gap:10px}h1,h2{margin:0;font-weight:600}h1{font-size:21px}h2{font-size:15px}.bar{margin:22px 0 6px;min-height:30px}.push{margin-left:auto}small,.muted{font-size:12px;color:var(--muted)}.row{display:grid;grid-template-columns:110px minmax(0,1fr);align-items:center;gap:10px;min-height:42px}.hint{color:inherit;border-bottom:1px dotted var(--muted);padding:0;border-radius:0;font-size:inherit;cursor:help;justify-self:start}select,input:not([type=checkbox]){width:100%;border:1px solid var(--line);border-radius:7px;background:var(--fill);padding:5px 9px;font-size:13px;height:33px;text-overflow:ellipsis}.provider{border-top:1px solid var(--line);min-height:45px}.provider b{font-weight:500;max-width:45%}.provider b,.provider small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.provider button{flex:none}.ok{color:var(--ok)}.warn{color:var(--warn)}#model{margin-top:20px;border:1px solid var(--line);border-radius:9px;overflow:hidden}summary{padding:9px 12px;font-weight:500}summary small{float:right}#result{background:var(--fill);padding:12px;font:13px/1.6 system-ui;overflow-wrap:anywhere}p{margin:0 0 8px}p:last-child{margin-bottom:0}code{font:12px/1.7 Consolas,monospace;color:var(--accent)}#result div{display:grid;grid-template-columns:104px 1fr;gap:6px;margin-top:5px}dialog{background:var(--bg);color:inherit;border:1px solid var(--line);border-radius:13px;width:min(470px,96vw);padding:18px;max-height:92dvh}dialog::backdrop{background:#10152355}dialog .row{grid-template-columns:86px minmax(0,1fr)}dialog h2{margin-bottom:12px}dialog summary{padding:9px 0}footer{margin-top:16px;border-top:1px solid var(--line);padding-top:12px}.primary{color:var(--bg);background:var(--accent);padding-inline:16px}.primary:hover{background:var(--accent);filter:brightness(.92)}.check{display:flex;align-items:center;gap:6px;padding:5px 0;font-size:13px}.check input{margin:0;width:15px;height:15px}.check small{margin-left:auto;overflow-wrap:anywhere}#tip{position:fixed;inset:auto;margin:0;border:0;font-size:13px;line-height:1.6;width:max-content;max-width:min(275px,90vw);padding:8px 12px;border-radius:8px;box-shadow:0 3px 16px #0002;background:var(--fg);color:var(--bg);pointer-events:none}#roles{display:flex;gap:4px 12px;flex-wrap:wrap}fieldset{border:none;margin:10px 0 0;padding:0}legend{padding:0;font-weight:500}#status{margin-top:6px;font-size:12px;color:var(--warn)}[hidden]{display:none!important}
+@media(max-width:460px){.row{grid-template-columns:76px minmax(0,1fr);gap:5px}.provider{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:1px 6px;padding:6px 0}.provider b,.provider small{max-width:none;white-space:normal;overflow-wrap:anywhere}.provider button{grid-area:1/2/3/3}dialog{padding:12px}#result div{display:block}#result code{display:block}.provider small{font-size:11px}header{gap:6px}}
+</style>
+<main>
+<header><h1>听读</h1><small>Intake · 离线原型</small><button class="push" id="reset">恢复示例</button></header>
+<section><div class="bar"><h2>默认服务</h2><small id="count" class="push ok"></small><button id="off">全部关闭</button></div><div id="routes"></div><div role="status" id="status"></div></section>
+<section><div class="bar"><h2>服务商</h2><button id="add" class="push">添加服务商</button></div><div id="providers"></div></section>
+<details open id="model"><summary>模型看到的内容 <small>实时预览</small></summary><div id="result" aria-live="polite"></div></details>
+</main>
+<dialog id="editor"><form id="form">
+<h2 id="title"></h2>
+<label class="row">预设<select id="preset"></select></label>
+<label class="row">显示名称<input required maxlength="48" id="name"></label>
+<div class="row"><button class="hint" type="button" data-tip="只模拟凭据是否可用，不读取、保存或验证真实密钥。更改地址后需要重新确认。">凭据</button><label class="check"><input type="checkbox" id="ready">已配置密钥（模拟）</label></div>
+<fieldset><legend>提供的能力</legend><div id="roles"></div></fieldset>
+<details id="advanced"><summary>高级设置</summary>
+<label class="row">基础地址<input id="base" required type="url" pattern="https://.+|http://(localhost|127\.0\.0\.1)([:/].*)?" title="使用 HTTPS 或本地回环地址"></label>
+<label class="row">协议<select id="protocol"><option>DeepSeek</option><option>百度 OCR</option><option>PaddleOCR-VL</option><option>OpenAI 兼容</option><option>自定义 HTTP</option></select></label>
+<label class="row">鉴权<select id="auth"><option>Bearer</option><option>API Key Header</option><option>无鉴权</option></select></label>
+<div id="mapping"><label class="row">请求格式<select id="encoding"><option>JSON</option><option>Multipart</option><option>URL Encoded</option></select></label><label class="row">请求路径<input id="route" required pattern="/.*"></label><label class="row">文件字段<input id="file" required></label><label class="row">结果字段<input id="text" required></label></div>
+</details>
+<fieldset><legend>设为默认服务</legend><div id="defaults"></div></fieldset>
+<footer><button type="button" class="push" id="cancel">取消</button><button class="primary">保存</button></footer>
+</form></dialog>
+<div id="tip" role="tooltip" popover="manual"></div>
+<script>
+const $=id=>document.getElementById(id);
+const labels=['文字识别','文档解析','图文问答','语音识别'];
+const tips=['提取截图、照片和扫描图上的文字。','解析文档的正文、表格与公式。原生 Office 工具仍可独立使用。','根据图像回答问题。关闭后，工具不再提供 question 参数。','将录音转成文字，可与识别结果一起导出。'];
+const presets=[
+ ['百度千帆 · 通用文字识别','https://aip.baidubce.com','百度 OCR',[0]],
+ ['百度千帆 · PaddleOCR-VL','https://qianfan.baidubce.com','PaddleOCR-VL',[0,1]],
+ ['DeepSeek','https://api.deepseek.com','DeepSeek',[0,1,2,3]],
+ ['OpenAI · Whisper','https://api.openai.com/v1','OpenAI 兼容',[3]],
+ ['OpenAI · Vision','https://api.openai.com/v1','OpenAI 兼容',[2]],
+ ['自定义 HTTP','http://localhost:8000','自定义 HTTP',[]]
+];
+function template(i){const [name,base,protocol,roles]=presets[i];return {preset:i,name,base,protocol,roles,ready:false,auth:'Bearer',encoding:'JSON',route:'/parse',file:'file',text:'data.text'}}
+let services,chosen,editing;
+const usable=s=>s && (s.ready || s.auth==='无鉴权');
+function node(tag,text,cls){const el=document.createElement(tag);el.textContent=text;if(cls)el.className=cls;return el}
+function reset(){services=[0,1,2].map(i=>({...template(i),ready:true}));chosen=[0,1,2,2];render()}
+function render(){
+ $('routes').replaceChildren();$('providers').replaceChildren();
+ labels.forEach((label,i)=>{
+  const row=node('div','','row'),hint=node('button',label,'hint'),select=node('select','');hint.dataset.tip=tips[i];select.setAttribute('aria-label',label);
+  select.add(new Option('关闭','-1'));services.forEach((s,j)=>{if(s.roles.includes(i))select.add(new Option(s.name+(usable(s)?'':' · 缺少密钥'),j))});
+  select.value=chosen[i];select.onchange=()=>{chosen[i]=+select.value;preview()};row.append(hint,select);$('routes').append(row);
+ });
+ services.forEach((s,j)=>{
+  const row=node('div','','provider'),name=node('b',s.name),edit=node('button','编辑','push');name.dataset.tip=s.name+' · '+s.base;name.tabIndex=0;
+  edit.setAttribute('aria-label','编辑 '+s.name);edit.onclick=()=>openEditor(j);
+  row.append(name,node('small',usable(s)?s.roles.map(i=>labels[i]).join(' / '):'缺少密钥',usable(s)?'':'warn'),edit);$('providers').append(row);
+ });preview();
+}
+function preview(){
+ const active=chosen.map((j,i)=>!!(usable(services[j])&&services[j].roles.includes(i)));
+ const missing=labels.filter((_,i)=>chosen[i]>=0&&!active[i]);$('status').textContent=missing.length?missing.join('、')+'缺少密钥，不向模型提供。':'';
+ const count=active.filter(Boolean).length;$('count').textContent=count+' / 4 已配置';
+ const box=$('result');box.replaceChildren();if(!count){box.textContent='不注册 intake，也不添加系统提示。';return}
+ const [ocr,doc,qa,asr]=active,onlyQA=qa&&count===1;
+ const actions=['extract text from images','parse documents','answer visual questions','transcribe audio'].filter((_,i)=>active[i]);
+ const line=new Intl.ListFormat('en',{type:'disjunction'}).format(actions);
+ box.append(node('small','系统提示'),node('p','Intake supplements native file reading with recognition services. Use it for information not directly accessible through native tools. Files are sent to the configured service and may incur charges.'),node('code','intake'),node('p',line[0].toUpperCase()+line.slice(1)+'.'));
+ function field(key,desc){const row=node('div','');row.append(node('code',key),node('span',desc));box.append(row)}
+ field('path *','Local file or files, in order.');if(qa)field('question'+(onlyQA?' *':''),'Visual question.');
+ field('output_path','New .md or .txt file for the result.');
+ box.append(node('small','* 必填'));
+}
+function checkbox(parent,text,on,change){const label=node('label','','check'),input=node('input','');input.type='checkbox';input.checked=on;input.onchange=()=>change(input.checked);label.append(input,text);$(parent).append(label);return input}
+const fields=['preset','name','base','protocol','auth','encoding','route','file','text'];
+presets.forEach(([name],i)=>$('preset').add(new Option(name,i)));
+function advanced(){const custom=$('protocol').value==='自定义 HTTP';$('mapping').hidden=!custom;$('mapping').querySelectorAll('input').forEach(el=>el.disabled=!custom);$('ready').disabled=$('auth').value==='无鉴权'}
+function populate(s){
+ fields.forEach(k=>$(k).value=s[k]);$('ready').checked=s.ready;$('roles').replaceChildren();$('defaults').replaceChildren();
+ labels.forEach((label,i)=>{
+  const current=services[chosen[i]],included=s.roles.includes(i);
+  const def=checkbox('defaults',label,included&&(chosen[i]===editing||(!current&&editing===services.length)),()=>{});
+  def.parentNode.hidden=!included;
+  if(current&&chosen[i]!==editing)def.parentNode.append(node('small','替换 '+current.name));
+  checkbox('roles',label,included,on=>{def.parentNode.hidden=!on;if(!on)def.checked=false;else if(!current)def.checked=true});
+ });advanced();
+}
+function openEditor(j){editing=j;$('title').textContent=services[j]?'编辑服务商':'添加服务商';$('advanced').open=false;populate(services[j]||template(0));$('editor').showModal()}
+$('preset').onchange=()=>{populate(template(+$('preset').value));$('advanced').open=$('preset').value==='5'};
+$('base').oninput=()=>{$('ready').checked=false};$('auth').onchange=$('protocol').onchange=advanced;
+$('form').addEventListener('invalid',()=>{$('advanced').open=true},true);
+$('form').onsubmit=e=>{
+ e.preventDefault();const roles=[...$('roles').querySelectorAll('input')].flatMap((el,i)=>el.checked?[i]:[]);
+ if(!roles.length||!$('name').value.trim()){$('title').textContent='请填写名称并选择至少一项能力';return}
+ services[editing]={...Object.fromEntries(fields.map(k=>[k,$(k).value.trim()])),ready:$('ready').checked,roles};
+ $('defaults').querySelectorAll('input').forEach((el,i)=>{if(el.checked&&roles.includes(i))chosen[i]=editing;else if(chosen[i]===editing)chosen[i]=-1});
+ $('editor').close();render();
+};
+$('cancel').onclick=()=>$('editor').close();$('add').onclick=()=>openEditor(services.length);$('reset').onclick=reset;$('off').onclick=()=>{chosen.fill(-1);render()};
+const tip=$('tip');let anchor;
+function hide(){anchor?.removeAttribute('aria-describedby');anchor=null;tip.hidePopover()}
+function show(el){if(!el?.dataset?.tip)return;hide();anchor=el;tip.textContent=el.dataset.tip;el.setAttribute('aria-describedby','tip');tip.showPopover();const r=el.getBoundingClientRect();tip.style.left=Math.min(r.left,innerWidth-tip.offsetWidth-10)+'px';tip.style.top=(r.bottom+tip.offsetHeight+10<innerHeight?r.bottom+6:r.top-tip.offsetHeight-6)+'px'}
+for(const type of ['pointerover','focusin','click'])document.addEventListener(type,e=>{if(e.target.dataset.tip)show(e.target);else hide()});
+for(const type of ['pointerout','focusout'])document.addEventListener(type,e=>{if(e.target===anchor)hide()});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&anchor){e.preventDefault();hide()}});window.addEventListener('scroll',hide,true);window.addEventListener('resize',hide);reset();
+</script>
+</html>

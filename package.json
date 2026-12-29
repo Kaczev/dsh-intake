@@ -1,31 +1,70 @@
 {
   "name": "dsh-intake",
-  "version": "0.3.1",
-  "description": "Read documents, extract text, and transcribe audio with DeepSeek.",
+  "version": "0.4.0",
+  "description": "Batch OCR, document parsing, visual Q&A and transcription for DeepSeek Harness.",
   "license": "MIT",
   "author": "Kaczev",
   "homepage": "https://github.com/Kaczev/dsh-intake#readme",
-  "repository": { "type": "git", "url": "git+https://github.com/Kaczev/dsh-intake.git" },
-  "bugs": { "url": "https://github.com/Kaczev/dsh-intake/issues" },
-  "keywords": ["dsh", "deepseek-harness", "intake"],
-  "publishConfig": { "access": "public", "registry": "https://registry.npmjs.org" },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Kaczev/dsh-intake.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Kaczev/dsh-intake/issues"
+  },
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "intake"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org"
+  },
   "type": "module",
-  "engines": { "dsh": ">=0.3.0-rc.1", "node": ">=22.19" },
+  "engines": {
+    "dsh": ">=0.3.0-rc.1",
+    "node": ">=22.19"
+  },
   "exports": {
     ".": "./src/index.js",
-    "./client": "./client.js",
+    "./client": "./dist/client.js",
     "./icon": "./assets/icon.svg",
     "./locale/*.json": "./locale/*.json",
     "./package.json": "./package.json"
   },
-  "files": ["src", "client.js", "assets/icon.svg", "locale", "cordis.patch.yml", "README.md", "LICENSE"],
-  "scripts": { "test": "node --test" },
+  "files": [
+    "src",
+    "dist/client.js",
+    "assets/icon.svg",
+    "locale",
+    "cordis.patch.yml",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "node build.mjs",
+    "prepack": "npm run build",
+    "test": "node --test"
+  },
   "dependencies": {
     "@deepseek-ai/dsh-tools": "0.3.0-rc.1",
-    "@deepseek-ai/schemastery": "~3.20.0"
+    "@deepseek-ai/schemastery": "~3.20.0",
+    "pdf-lib": "1.17.1"
   },
   "dsh": {
-    "bundle": { "patch": "./cordis.patch.yml" },
-    "client": { "platform": "web", "immediately": true, "inject": ["@deepseek-ai/dsh-api-remotes", "@deepseek-ai/dsh-client-locale", "@deepseek-ai/dsh-client-ui-settings", "@deepseek-ai/dsh-client-ui-plugin-manager"] }
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-api-remotes",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-plugin-manager"
+      ]
+    }
   }
 }

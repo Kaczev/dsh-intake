@@ -1,20 +1,53 @@
 import { basename, extname } from 'node:path';
-import { AgentToolRegistry } from '@deepseek-ai/dsh-tools/pipeline';
-import { audioType, createDeepSeekIntake, MIB } from './deepseek.js';
-import { normalizeApiBase, resolveIntakeKey } from './connection.js';
+import { isDeepStrictEqual } from 'node:util';
+import { MIB } from './deepseek.js';
+import { available, processFiles } from './runtime.js';
+import { definition } from './shared.js';
 
 const PREVIEW = 16_000;
-const documentExtensions = new Set(['.pdf', '.doc', '.docx', '.ppt', '.pptx', '.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.tif', '.tiff']);
+const INPUT_LIMIT = 100 * MIB;
 const result = { schema: { type: 'string' }, render: (_args, text) => [{ type: 'text', text }] };
 
-function pageText(page, markdown) {
-  const title = `Page ${page.index + 1}${page.finish_reason === 'length' ? ' (incomplete: DeepSeek reached its recognition limit)' : ''}`;
-  // Keep any text inside reference tags; only coordinates and delimiters are discarded.
-  const text = page.text.replace(/<｜box｜>[\s\S]*?<｜\/box｜>/g, '').replace(/<｜\/?ref｜>/g, '').trim();
-  return `${markdown ? '## ' : ''}${title}\n\n${text || '(No text recognized.)'}`;
+// DSH attachments may be stored under a digest without the original suffix.
+function detect(bytes) {
+  const data = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const tag = (s, pos = 0) => data.toString('latin1', pos, pos + s.length) === s;
+  if (tag('%PDF-')) return '.pdf';
+  if (tag('\x89PNG\r\n\x1a\n')) return '.png';
+  if (tag('\xff\xd8\xff')) return '.jpg';
+  if (tag('GIF87a') || tag('GIF89a')) return '.gif';
+  if (tag('RIFF') && tag('WEBP', 8)) return '.webp';
+  if (tag('BM')) return '.bmp';
+  if (tag('II*\0') || tag('MM\0*')) return '.tiff';
+  if (tag('RIFF') && tag('WAVE', 8)) return '.wav';
+  if (tag('OggS')) return '.ogg';
+  if (tag('fLaC')) return '.flac';
+  if (tag('ID3') || (data[0] === 0xff && (data[1] & 0xe0) === 0xe0)) return '.mp3';
+  if (tag('ftypM4A', 4)) return '.m4a';
+  if (tag('PK\x03\x04')) {
+    if (data.includes('word/document.xml')) return '.docx';
+    if (data.includes('ppt/presentation.xml')) return '.pptx';
+    if (data.includes('xl/workbook.xml')) return '.xlsx';
+  }
+  if (tag('\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1')) {
+    if (data.includes('PowerPoint Document', 'utf16le')) return '.ppt';
+    if (data.includes('WordDocument', 'utf16le')) return '.doc';
+    if (data.includes('Workbook', 'utf16le')) return '.xls';
+  }
+  throw new Error('Unknown attachment format. Supply the file with its original extension.');
 }
 
-function documentArgs(args) {
+function route(extension, question) {
+  if (/^\.(wav|ogg|oga|opus|mp3|mp4|mpeg|mpga|aac|m4a|flac|webm|wma|amr)$/.test(extension)) {
+    if (question) throw new Error('Visual questions cannot use audio.');
+    return 'asr';
+  }
+  if (/^\.(png|jpg|jpeg|webp|gif|bmp|tiff?|heic|heif|avif)$/.test(extension)) return question ? 'qa' : 'ocr';
+  if (/^\.(pdf|docx?|pptx?|xlsx?|ofd|wps|txt)$/.test(extension)) return question ? 'qa' : 'doc';
+  throw new Error(`Unsupported file type: ${extension}.`);
+}
+
+function normalize(args) {
   if (!args || typeof args !== 'object' || Array.isArray(args)) return args;
   const { mode, ...rest } = args;
   for (const field of ['question', 'output_path']) if (rest[field] === '') delete rest[field];
@@ -32,150 +65,150 @@ async function preview(ctx, exec, text) {
     try {
       const ref = await store.saveText({
         owner: { sessionId: exec.agent.session.id },
-        source: { kind: 'tool', toolName: exec.name, callId: exec.callId, label: 'OCR' },
-        suggestedName: 'intake-ocr.txt', content: text,
+        source: { kind: 'tool', toolName: exec.name, callId: exec.callId, label: 'Intake' },
+        suggestedName: 'intake.txt', content: text,
       });
-      return `[Full OCR: ${ref.locator}. ${ref.retrievalHint}]\n\n${text.slice(0, PREVIEW)}`;
+      return `[Full result: ${ref.locator}. ${ref.retrievalHint}]\n\n${text.slice(0, PREVIEW)}`;
     } catch {
       exec.signal.throwIfAborted();
     }
   }
-  // Let the host's output policy handle the full result if storage is unavailable.
   return text;
 }
 
+async function destination(ctx, exec, resolve, path) {
+  if (path === undefined) return {};
+  const suffix = extname(path).toLowerCase();
+  if (!['.md', '.txt'].includes(suffix)) throw new Error('Use a .md or .txt output path.');
+  const policy = ctx.sandboxPolicy.resolve({ session: exec.agent?.session });
+  if (policy.mode === 'read-only') throw new Error('The current file policy does not permit export. Omit output_path to read without writing.');
+  const out = await resolve(path);
+  if (policy.mode === 'workspace-write') {
+    const roots = [policy.workspaceRoot, ...(policy.additionalWritableRoots ?? [])];
+    const allowed = await Promise.all(roots.map(resolve));
+    if (!allowed.some(root => ctx.fs.contains(root, out))) throw new Error('Output must be inside a writable workspace directory.');
+  }
+  if (await ctx.fs.stat(out, exec.signal)) throw new Error('The output path already exists. Choose a new path.');
+  return { out, policy, markdown: suffix === '.md' };
+}
+
+async function execute(ctx, config, request, admitted, args, exec) {
+  const { signal } = exec;
+  signal.throwIfAborted();
+  const paths = Array.isArray(args.path) ? args.path : [args.path];
+  if (!paths.length || paths.some(path => !path.trim())) throw new Error('Supply at least one nonblank file path.');
+  const question = args.question?.trim();
+  if (args.question !== undefined && (!question || args.question.length > 12_000)) {
+    throw new Error('Visual Q&A needs a nonblank question of at most 12,000 characters.');
+  }
+  const cwd = exec.agent ? ctx.workingDirectory.get(exec.agent.session) : ctx.workingDirectory.defaultDirectory;
+  const resolve = path => ctx.fs.resolve(path, { cwd, signal });
+  const { out, policy, markdown } = await destination(ctx, exec, resolve, args.output_path);
+  const active = await available(ctx, config);
+  const joint = question && active.qa?.protocol === 'openai-vision' && paths.length > 1;
+  const files = [], indices = [], entries = [];
+  let remaining = INPUT_LIMIT;
+  const failure = (index, error) => {
+    signal.throwIfAborted();
+    if (paths.length === 1) throw error;
+    entries[index] = { error: error.message || String(error) };
+  };
+  const serviceFor = extension => {
+    const role = route(extension, question);
+    const service = active[role];
+    if (!service) throw new Error(`Intake ${role} is disabled or not configured.`);
+    if (!isDeepStrictEqual(service, admitted[role])) throw new Error('Intake settings changed. Use the current tool definition.');
+    if (service.protocol === 'deepseek' && role !== 'asr' && !/^\.(pdf|docx?|pptx?|png|jpe?g|webp|gif|bmp|tiff?)$/.test(extension)) {
+      throw new Error('Use a PDF, Word or PowerPoint document, or a supported image with DeepSeek.');
+    }
+    return { ...service, role };
+  };
+  for (const [index, path] of paths.entries()) {
+    signal.throwIfAborted();
+    try {
+      const suffix = extname(path).toLowerCase();
+      const known = suffix && serviceFor(suffix);
+      const cap = known?.protocol === 'deepseek' && known.role === 'asr' ? 8 * MIB : remaining;
+      if (cap <= 0) throw new Error('Combined images exceed 100 MiB.');
+      const bytes = await ctx.fs.readBytes(await resolve(path), signal, cap);
+      if (!bytes.length) throw new Error('The input file is empty.');
+      const extension = suffix || detect(bytes);
+      const service = known || serviceFor(extension);
+      if (service.protocol === 'deepseek' && service.role === 'asr' && bytes.length > 8 * MIB) throw new Error('Audio exceeds 8 MiB.');
+      const file = { name: basename(path) + (suffix ? '' : extension), bytes };
+      signal.throwIfAborted();
+      if (joint) {
+        if (!/^\.(png|jpe?g|webp|gif)$/.test(extension)) throw new Error('This vision service requires PNG, JPEG, WebP or GIF images.');
+        remaining -= bytes.length;
+        files.push(file);
+        indices.push(index);
+      } else {
+        entries[index] = await processFiles(ctx, service, [file], question, signal, request, markdown);
+      }
+    } catch (error) { failure(index, error); }
+  }
+  if (files.length) {
+    signal.throwIfAborted();
+    try {
+      const answer = await processFiles(ctx, { ...active.qa, role: 'qa' }, files, question, signal, request, markdown);
+      entries[indices[0]] = { ...answer, indices };
+    } catch (error) { for (const i of indices) failure(i, error); }
+  }
+  signal.throwIfAborted();
+  const summaries = [], blocks = [];
+  let successes = 0;
+  entries.forEach(({ text, status, error, indices: group = null }, i) => {
+    const names = (group || [i]).map(j => `${j + 1}. ${basename(paths[j])}`).join(', ');
+    const detail = error ? `Failed: ${error}` : status;
+    if (detail) summaries.push(paths.length === 1 ? detail : `${names}: ${detail}`);
+    if (!error) successes += group?.length ?? 1;
+    const header = paths.length === 1 ? '' : `${markdown ? '# ' : ''}${names}\n\n`;
+    blocks.push(header + (error ? detail : text));
+  });
+  if (!successes) throw new Error(summaries.join('\n'));
+  const body = blocks.join('\n\n');
+  if (paths.length > 1) summaries.unshift(`Processed ${successes}/${paths.length} files.`);
+  if (out) {
+    const target = ctx.fs.processPath(out);
+    try { await ctx.fs.writeText(out, `${body}\n`, { kind: 'createIfAbsent' }, signal, policy); }
+    catch (error) {
+      signal.throwIfAborted();
+      return `Export to ${target} failed: ${error.message}. Processing completed and may have been billed.\n${summaries.join('\n')}\n\n${await preview(ctx, exec, body)}`;
+    }
+    return [...summaries, `Saved result to ${target}.`].join('\n');
+  }
+  return [summaries.join('\n'), await preview(ctx, exec, body)].filter(Boolean).join('\n\n');
+}
+
 export function registerIntake(ctx, config, defineTool, { request } = {}) {
-  const current = key => typeof config[key]?.get === 'function' ? config[key].get() : config[key];
-  const enabled = key => current(key) !== false;
-  ctx.systemPrompt.section({
-    name: 'dsh-intake', order: 500,
-    text() {
-      const doc = enabled('documentEnabled'), audio = enabled('audioEnabled');
-      if (!doc && !audio) return '';
-      const capabilities = doc && audio ? 'OCR, visual question answering, and speech transcription'
-        : doc ? 'OCR and visual question answering' : 'speech transcription';
-      return `Intake supplements native reading with cloud ${capabilities}. Use it when these capabilities help obtain information not already accessible directly. Files are uploaded to the configured Intake API.`;
-    },
-  });
-  const cwdFor = exec => exec.agent ? ctx.workingDirectory.get(exec.agent.session) : ctx.workingDirectory.defaultDirectory;
-  const resolve = (path, exec, cwd) => ctx.fs.resolve(path, { cwd, signal: exec.signal });
-  const apiFor = async tool => {
-    const individual = current(`${tool}ApiBaseUrl`);
-    const inheritLegacy = individual == null || (typeof individual === 'string' && !individual.trim());
-    const baseUrl = normalizeApiBase(inheritLegacy ? current('apiBaseUrl') ?? undefined : individual);
-    return createDeepSeekIntake({ baseUrl, key: await resolveIntakeKey(ctx.credentials, baseUrl, tool, inheritLegacy), request });
+  let snapshot, unregister, revision = 0;
+  const refresh = async () => {
+    const ticket = ++revision;
+    const active = await available(ctx, config);
+    if (ticket !== revision || isDeepStrictEqual(active, snapshot)) return;
+    const spec = definition(active);
+    unregister?.();
+    unregister = undefined;
+    snapshot = undefined;
+    if (spec) {
+      const tool = defineTool({
+        name: 'intake', description: spec.description, parameters: spec.parameters,
+        guidance: { section: 'dsh-intake', order: 'TOOL_READ', text: spec.prompt },
+        output: result, timeoutMs: 1_800_000,
+        execute: (args, exec) => execute(ctx, config, request, active, args, exec),
+      });
+      unregister = ctx.tools.register({ ...tool, async execute(args, exec) { return tool.execute(normalize(args), exec); } });
+    }
+    snapshot = active;
   };
-  const load = async (target, max, signal, name) => {
-    const bytes = await ctx.fs.readBytes(target, signal, max);
-    if (!bytes.length) throw new Error('The input file is empty.');
-    return { bytes, name };
-  };
-  const registry = new AgentToolRegistry();
-  const switches = new Map();
-  const add = (key, spec, normalize) => {
-    const tool = defineTool({
-      ...spec,
-      output: result,
-      async execute(args, exec) {
-        if (!enabled(key)) throw new Error('This tool is disabled in Intake settings.');
-        exec.signal.throwIfAborted();
-        return spec.execute(args, exec);
-      },
-    });
-    switches.set(key, tool.name);
-    // Normalize before SDK validation without widening the advertised schema.
-    registry.register(!normalize ? tool : {
-      ...tool,
-      async execute(args, exec) {
-        return tool.execute(normalize(args), exec);
-      },
-    });
-  };
-
-  add('audioEnabled', {
-    name: 'intake_transcribe_audio',
-    description: 'Return the speech transcript and audio duration without translation or speaker labels. DeepSeek charges by audio duration.',
-    timeoutMs: 195_000,
-    parameters: {
-      path: { type: 'string', required: true, description: 'Local 16-bit PCM WAV or Ogg Opus file, up to 8 MiB and 120 seconds.' },
-    },
-    async execute({ path }, exec) {
-      const api = await apiFor('audio');
-      const target = await resolve(path, exec, cwdFor(exec));
-      const file = await load(target, 8 * MIB, exec.signal, basename(path));
-      const transcript = await api.transcribe(file, audioType(file.bytes), exec.signal);
-      return `Audio duration: ${transcript.duration} ms.\n\n${transcript.text || 'No speech was recognized.'}`;
-    },
-  });
-
-  add('documentEnabled', {
-    name: 'intake_read_document',
-    description: 'Extract text by page or answer a visual question. DeepSeek charges per page, plus model tokens for visual questions.',
-    timeoutMs: 390_000,
-    parameters: {
-      path: { type: 'string', required: true, description: 'Local PDF, Word, PowerPoint, or image file. Up to 100 MiB and 1,000 pages. Extensionless attachments are accepted.' },
-      question: { type: 'string', description: 'A question that requires visual information beyond the text. Include relevant context. Omit for OCR.' },
-      output_path: { type: 'string', description: 'Save recognized pages to a new .md or .txt file. OCR only.' },
-    },
-    async execute({ path, question, output_path: outputPath }, exec) {
-      if (question !== undefined && (!question.trim() || question.length > 12_000 || outputPath !== undefined)) {
-        throw new Error('Visual Q&A needs a nonblank question of at most 12,000 characters and does not accept output_path.');
-      }
-      const extension = extname(path).toLowerCase();
-      if (extension && !documentExtensions.has(extension)) throw new Error('Use a PDF, Word or PowerPoint document, or a supported image.');
-      const cwd = cwdFor(exec);
-      let out, policy, markdown;
-      if (outputPath !== undefined) {
-        const suffix = extname(outputPath).toLowerCase();
-        if (!['.md', '.txt'].includes(suffix)) throw new Error('Use a .md or .txt output path.');
-        markdown = suffix === '.md';
-        policy = ctx.sandboxPolicy.resolve({ session: exec.agent?.session });
-        if (policy.mode === 'read-only') throw new Error('The current file policy does not permit OCR export. Omit output_path to read without writing.');
-        out = await resolve(outputPath, exec, cwd);
-        if (policy.mode === 'workspace-write') {
-          const roots = [policy.workspaceRoot, ...(policy.additionalWritableRoots ?? [])];
-          const allowed = await Promise.all(roots.map(root => resolve(root, exec, cwd)));
-          if (!allowed.some(root => ctx.fs.contains(root, out))) throw new Error('OCR output must be inside a writable workspace directory.');
-        }
-        if (await ctx.fs.stat(out, exec.signal)) throw new Error('The output path already exists. Choose a new path.');
-      }
-      const api = await apiFor('document');
-      const target = await resolve(path, exec, cwd);
-      const file = await load(target, 100 * MIB, exec.signal, basename(path));
-      if (question !== undefined) {
-        const answer = await api.visualQuestion(file, question.trim(), exec.signal);
-        return answer.text + (answer.truncated ? '\n\n[The model reached its output limit; this answer is incomplete.]' : '')
-          + (!answer.cleaned ? '\n\n[Temporary cloud file deletion could not be confirmed; its configured expiry is one hour.]' : '');
-      }
-      const pages = await api.ocr(file, exec.signal);
-      const incomplete = pages.filter(page => page.finish_reason === 'length').map(page => page.index + 1);
-      const text = pages.map(page => pageText(page, markdown)).join('\n\n');
-      const status = `OCR: ${pages.length} page(s).${incomplete.length ? ` Incomplete OCR on page(s): ${incomplete.join(', ')}.` : ''}`;
-      if (out) {
-        const path = ctx.fs.processPath(out);
-        try { await ctx.fs.writeText(out, `${text}\n`, { kind: 'createIfAbsent' }, exec.signal, policy); }
-        catch (error) { throw new Error(`OCR completed and may have been billed, but export to ${path} failed: ${error.message}`); }
-        return `${status}\nSaved recognized pages to ${path}.`;
-      }
-      return `${status}\n\n${await preview(ctx, exec, text)}`;
-    },
-  }, documentArgs);
-
-  ctx.tools.include(registry);
-  const enabledNames = () => [...switches].filter(([key]) => enabled(key)).map(([, name]) => name);
-  const refresh = () => {
-    const names = enabledNames();
-    for (const agent of ctx.agents.list()) registry.set(agent, names);
-  };
-  ctx.on('agent/created', ({ agent }) => registry.set(agent, enabledNames()));
-  // Settings publishes the local entry id, not the qualified Loader id.
+  // Agent creation is awaited; settings and credentials notifications are not.
+  const changed = () => { void refresh().catch(() => ctx.logger?.warn?.('Could not refresh Intake capabilities.')); };
   const namespace = ctx.fiber?.entry?.options.id ?? 'dsh-intake';
-  ctx.on('settings/document-updated', ns => {
-    if (ns === namespace) refresh();
-  });
-  // Direct Loader edits also reach this fiber in hosts without Settings.
-  ctx.on('loader/volatile-update', paths => {
-    if (paths.some(([key]) => switches.has(key))) refresh();
-  });
-  refresh();
+  ctx.on('agent/created', refresh);
+  ctx.on('settings/document-updated', ns => { if (ns === namespace) changed(); });
+  ctx.on('loader/volatile-update', changed);
+  ctx.on('credentials/reference-updated', changed);
+  // Invalidate pending availability reads if the plugin unloads mid-refresh.
+  ctx.effect?.(() => () => { revision++; });
+  return refresh();
 }
