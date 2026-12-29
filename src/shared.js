@@ -7,10 +7,12 @@ const openaiBase = 'https://api.openai.com/v1';
 function preset(name, protocol, base, route, model, roles) {
   return { name, protocol, base, route, model, roles, auth: 'bearer', header: 'X-API-Key',
     encoding: 'json', file: 'file', text: 'data.text', pollRoute: '', taskPath: 'task_id',
-    statusPath: 'status', success: 'success', failure: 'failed' };
+    statusPath: 'status', success: 'success', failure: 'failed',
+    ...(protocol === 'chat-ocr' && { instruction: '', stream: 'off', resultFormat: 'auto' }) };
 }
 export const presets = [
   preset('DeepSeek', 'deepseek', intakeOfficial, '', '', intakeRoles),
+  preset('Chat Completions · OCR', 'chat-ocr', paddleBase + '/v2', '/chat/completions', '', ['ocr', 'doc']),
   preset('Baidu · General OCR', 'baidu-ocr', aipBase, '/rest/2.0/ocr/v1/general_basic', '', ['ocr']),
   preset('Baidu · Accurate OCR', 'baidu-ocr', aipBase, '/rest/2.0/ocr/v1/accurate_basic', '', ['ocr']),
   preset('Baidu · PP-OCR', 'baidu-ocr', aipBase, '/rest/2.0/ocr/v1/pp_ocrv5', '', ['ocr']),
@@ -23,6 +25,37 @@ export const presets = [
   preset('Groq · Whisper', 'whisper', 'https://api.groq.com/openai/v1', '/audio/transcriptions', 'whisper-large-v3-turbo', ['asr']),
   preset('Custom HTTP', 'custom', 'http://localhost:8000', '/parse', '', intakeRoles),
 ];
+export function requiresModel(protocol) {
+  return protocol === 'chat-ocr' || presets.some(p => p.protocol === protocol && p.model);
+}
+export function modelCandidates(protocol) {
+  if (protocol === 'chat-ocr') return ['unlimited-ocr-2'];
+  return [...new Set(presets.filter(p => p.protocol === protocol && p.model).map(p => p.model))];
+}
+
+// Identify a request shape by its suffix, not the host or a guessed model name.
+export function splitEndpoint(raw) {
+  let address;
+  try { address = intakeBase(raw.trim(), false); } catch { return null; }
+  const { pathname } = new URL(address);
+  const routes = [
+    ['chat-ocr', /\/chat\/completions$/],
+    ['whisper', /\/audio\/transcriptions$/],
+    ['paddle', /\/(?:v2\/)?ocr\/paddleocr$/],
+    ['baidu-ocr', /\/rest\/2\.0\/ocr\/v1\/[\w-]+$/],
+    ['baidu-task', /\/rest\/2\.0\/brain\/online\/v2\/[\w-]+\/task$/],
+    ['deepseek', /\/v1\/tools\/(?:asr|ocr)$/],
+    ['mistral', /\/ocr$/],
+  ];
+  for (const [protocol, pattern] of routes) {
+    const matched = pathname.match(pattern)?.[0];
+    if (!matched) continue;
+    const base = address.slice(0, -matched.length);
+    const route = protocol === 'deepseek' ? '' : matched;
+    return { base, route, protocol, ...(route.endsWith('/unlimited-ocr-parser/task') && { auth: 'access_token' }) };
+  }
+  return null;
+}
 function intakeBase(raw, deepseek) {
   if (typeof raw !== 'string' || !/^https?:\/\/[^/]/i.test(raw) || /[\s\\?#\x00-\x1f\x7f]/.test(raw) || raw.split('/')[2].includes('@')) throw Error('Invalid API base URL.');
   const url = new URL(raw);
@@ -48,8 +81,13 @@ export function normalizeService(input) {
     if (s.auth !== 'bearer') throw Error('DeepSeek requires Bearer authentication.');
     s.route = '';
   } else if (!intakeRoute(s.route)) throw Error('Use an endpoint path starting with /.');
-  if (p.model && !s.model) throw Error('Specify a model ID.');
-  if (!['bearer', 'header', 'none'].includes(s.auth) || (s.auth === 'header' && (!/^[a-z][\w-]*$/i.test(s.header) || /^(host|content-.*|connection|cookie|transfer-encoding|proxy-.*)$/i.test(s.header)))) throw Error('Invalid authentication header.');
+  if (requiresModel(s.protocol) && !s.model) throw Error('Specify a model ID.');
+  if (s.protocol === 'chat-ocr') {
+    if (!['off', 'on', 'auto'].includes(s.stream)) throw Error('Invalid streaming mode.');
+    if (!['auto', 'layout', 'markdown', 'text'].includes(s.resultFormat)) throw Error('Invalid recognition result format.');
+  }
+  const authTypes = s.protocol === 'baidu-task' ? ['bearer', 'header', 'none', 'access_token'] : ['bearer', 'header', 'none'];
+  if (!authTypes.includes(s.auth) || (s.auth === 'header' && (!/^[a-z][\w-]*$/i.test(s.header) || /^(host|content-.*|connection|cookie|transfer-encoding|proxy-.*)$/i.test(s.header)))) throw Error('Invalid authentication header.');
   if (s.protocol === 'custom') {
     if (!['json', 'multipart', 'form', 'binary'].includes(s.encoding) || !s.text || (s.encoding !== 'binary' && !s.file)) throw Error('Check the custom file and result fields.');
     if (s.pollRoute && (!intakeRoute(s.pollRoute) || !s.pollRoute.includes('{task_id}') || !s.taskPath || !s.statusPath || !s.success || !s.failure || s.success === s.failure)) throw Error('Check the polling path and task fields.');
@@ -99,13 +137,14 @@ export async function refsFor(s) {
       ...(s.inheritLegacy && { legacy: `DSH_INTAKE_${slot}_API_KEY` }),
       ...(s.base === intakeOfficial && { shared: 'DEEPSEEK_API_KEY' }) };
   }
-  const address = JSON.stringify([s.id, s.protocol, s.base, s.route]);
+  const address = JSON.stringify([s.id, s.protocol, s.base, s.route, ...(s.auth === 'access_token' ? ['access_token'] : [])]);
   return { own: `DSH_INTAKE_SERVICE_${await intakeDigest(address)}_API_KEY` };
 }
 export function definition(active, options = {}) {
   const { ocr, doc, asr } = active;
   if (!ocr && !doc && !asr) return null;
-  const figures = (options.keepImages ?? doc?.keepImages ?? true) && ['mistral', 'paddle', 'baidu-task'].includes(doc?.protocol);
+  const figures = (options.keepImages ?? doc?.keepImages ?? true) && doc?.resultFormat !== 'text' &&
+    ['mistral', 'paddle', 'baidu-task', 'chat-ocr'].includes(doc?.protocol);
   const sources = [ocr && 'images', doc && 'documents'].filter(Boolean).join(' or ');
   const capabilities = [sources && 'OCR', asr && 'speech transcription'].filter(Boolean).join(' and ');
   const use = [sources && `extract text from ${sources}`, asr && 'transcribe audio'].filter(Boolean).join(asr && doc && ocr ? ', or ' : ' or ');

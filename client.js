@@ -38,7 +38,8 @@ window.__ModuleLoader__.load({
         .dsh-intake details { margin-top:8px; }
         .dsh-intake summary { display:list-item; padding:7px 0; font-weight:500; }
         .dsh-intake .di-preview { margin:0; font:13px/1.6 system-ui,sans-serif; padding:10px 12px; white-space:pre-wrap; overflow-wrap:anywhere; background:var(--dsw-alias-bg-layer-2); border-radius:8px; }
-        .dsh-intake dialog { color:inherit; background:var(--dsw-alias-bg-layer-1); border:1px solid var(--dsw-alias-border-l2); border-radius:12px; width:min(500px,96vw); max-height:92dvh; margin:auto; padding:16px; overflow:auto; }
+        .dsh-intake dialog { color:inherit; background:var(--dsw-alias-bg-layer-1); border:1px solid var(--dsw-alias-border-l2); border-radius:12px; width:min(572px,96vw); max-height:92dvh; margin:auto; padding:16px; overflow:auto; }
+        .dsh-intake .di-shortcut { max-width:58%; margin-inline-start:auto; }
         .dsh-intake dialog::backdrop { background:color-mix(in srgb,var(--dsw-alias-label-primary) 25%,transparent); }
         .dsh-intake fieldset { margin:8px 0 0; border:0; padding:0; }
         .dsh-intake legend { padding:0; font-weight:500; }
@@ -50,7 +51,7 @@ window.__ModuleLoader__.load({
         }
       `;
       const zh = {
-        recognition:'文字识别', ocr:'图片', doc:'文档', asr:'语音转写', byType:'按文件类型',
+        recognition:'文档识别', ocr:'图片', doc:'文档', asr:'语音转写', byType:'按文件类型',
         recognitionTip:'为图片和文档选择识别服务。不支持的类型会关闭。也可在高级设置中分别选择。',
         asrTip:'将音频中的语音转写为文字。', upload:'文件会上传到所选服务，可能产生费用。',
         keepImages:'保留插图', keepImagesTip:'按服务返回的图片或位置保留插图。未提供相关信息时只保留文字。',
@@ -59,13 +60,29 @@ window.__ModuleLoader__.load({
         defaults:'默认服务', off:'关闭', allOff:'全部关闭', active:'项可用', providers:'服务商', add:'添加服务', edit:'编辑', editTitle:'编辑服务',
         save:'保存', saving:'正在保存…', cancel:'取消', remove:'移除服务', removeHint:'移除此服务并关闭对应默认项。已存密钥不会删除。', confirm:'确认移除',
         changed:'设置已在其他位置更改，请取消并重新编辑。', failed:'保存失败，请检查设置后重试。', keyPartial:'密钥已更改，但配置未保存。请核对服务设置。',
-        preset:'预设', name:'显示名称', base:'基础地址', protocol:'协议', advanced:'高级设置', model:'模型 ID', auth:'鉴权', header:'请求头名称', route:'请求路径',
+        preset:'快捷预设', name:'显示名称', base:'API 地址', protocol:'接口协议', advanced:'高级设置', model:'模型 ID', auth:'鉴权', header:'请求头名称', route:'请求路径',
+        modelTip:'使用服务商 API 示例中的 model 值。可以手填，不限于列表中的候选。',
+        instruction:'识别指令', instructionTip:'留空只发送文件。通用模型需要指令时，按接口文档填写文字提取要求。',
+        stream:'流式接收', sync:'同步返回', sse:'流式返回（SSE）', auto:'自动', resultFormat:'结果格式', layout:'版面标记（PAGE / BLOCK）', plain:'纯文本',
+        resultFormatTip:'自动识别版面标记或普通 Markdown。只有返回内容带明确页码与坐标时才按位置裁图。',
+        streamTip:'流式接收仍是一次请求，不会提交轮询任务。服务支持时可为长文档开启。',
+        accessToken:'Access Token', confirmKey:'确认将待保存的密钥用于上方的新接口', keyReview:'接口已更改，请确认密钥用途或重新输入。',
+        noDefault:'未设为默认服务。要立即使用，请勾选对应的文件类型。',
+        mismatch:'完整地址与所选协议不匹配。请切换到对应协议，或只填写基础地址。',
+        'chat-ocrLabel':'文档识别 · Chat Completions', 'openai-visionLabel':'Chat Completions 识别（旧版）', 'baidu-ocrLabel':'百度通用 OCR', 'baidu-taskLabel':'百度文档解析（异步）', customLabel:'自定义 HTTP',
+        'chat-ocrTip':'JSON 的 messages 仅含 user，图片和 PDF 放在 image_url 中。默认只发文件，可选填识别指令；支持同步或 SSE 返回。',
+        'openai-visionTip':'旧版图片识别使用固定指令，不支持 PDF。需要仅发送文件时，请选文档识别的 Chat Completions 协议。',
+        'baidu-ocrTip':'表单字段 image 传图片的 Base64，读取 words_result 或 page_result。用请求路径指定产品。',
+        'baidu-taskTip':'表单提交 file_name 和 file_data，取得 task_id 后 POST 到提交路径加 /query，完成后下载 Markdown。按文档选择 Bearer 或 Access Token。',
+        deepseekTip:'图片和文档使用 /v1/tools/ocr，音频使用 /v1/tools/asr。填基础地址即可。',
+        mistralTip:'JSON 的 document 字段传文件，读取 pages 中的 Markdown 和插图。', paddleTip:'JSON 传 model、file 和 fileType，读取 layoutParsingResults 中的版面与 Markdown。',
+        whisperTip:'使用 multipart 提交 file 和 model，读取文字与可用的分段时间。', customTip:'自定义 POST 请求和结果字段。选填 GET 查询路径以轮询异步任务。',
         encoding:'请求格式', file:'文件字段', text:'结果字段', pollRoute:'查询路径', statusPath:'状态字段', taskPath:'任务 ID 字段', success:'成功状态', failure:'失败状态',
         authNone:'无鉴权', authHeader:'自定义请求头', available:'提供的能力', assign:'设为默认服务', replace:'替换',
-        baseTip:'请仅使用可信服务。文件和密钥将发送至此地址。仅本机回环地址可用 HTTP。改地址后请重新核对密钥。',
+        baseTip:'可粘贴完整接口地址或填写基础地址。匹配到已知路径时会预填协议。仅本机回环允许 HTTP。',
         routeTip:'相对于基础地址的接口路径。不要填写密钥。', fileTip:'JSON 支持点分层级；表单和 Multipart 使用原始字段名。',
         textTip:'返回 JSON 中的文字路径，用点号分隔层级。', pollRouteTip:'异步任务查询路径，用 {task_id} 表示任务 ID。留空表示同步返回。',
-        key:'API Key', keyTip:'保存在 DSH 凭据服务。留空保留当前密钥，修改地址、协议或请求路径会清空待保存的密钥。',
+        key:'API Key', keyTip:'存入 DSH 凭据服务，不写入配置。留空保留当前接口的密钥。',
         keyRemove:'移除已保存的密钥', keyReadOnly:'凭据只读', keyFailed:'无法确认密钥更改，请检查凭据后重试。', keyInvalid:'密钥只能包含不带空格的可打印 ASCII 字符。',
         keyUnavailable:'无法读取凭据状态', keyMissing:'未配置密钥', keyConfigured:'已配置密钥', keyLegacy:'沿用旧版听读密钥', keyShared:'使用共享的 DeepSeek 密钥', retry:'刷新',
         preview:'模型看到的内容', prompt:'系统提示', required:'必填', disabled:'没有可用服务。不注册 intake，也不添加系统提示。',
@@ -75,7 +92,7 @@ window.__ModuleLoader__.load({
         invalidHeader:'请使用合法的鉴权请求头名称。', missing:'请填写',
       };
       const en = {
-        recognition:'OCR', ocr:'Images', doc:'Documents', asr:'Transcription', byType:'By file type',
+        recognition:'Document OCR', ocr:'Images', doc:'Documents', asr:'Transcription', byType:'By file type',
         recognitionTip:'Choose one service for images and documents. Unsupported types turn off. Set each type separately in Advanced settings.',
         asrTip:'Convert speech in audio files to text.', upload:'Files are uploaded to the selected service and may incur charges.',
         keepImages:'Keep figures', keepImagesTip:'Keep figures when the service returns images or their locations. Otherwise, keep the text only.',
@@ -84,13 +101,29 @@ window.__ModuleLoader__.load({
         defaults:'Default services', off:'Off', allOff:'Turn all off', active:'available', providers:'Providers', add:'Add service', edit:'Edit', editTitle:'Edit service',
         save:'Save', saving:'Saving…', cancel:'Cancel', remove:'Remove service', removeHint:'Remove this service and disable its defaults. Stored keys are not deleted.', confirm:'Confirm removal',
         changed:'Settings changed elsewhere. Cancel and reopen the editor.', failed:'Could not save. Check your settings and retry.', keyPartial:'Key changed but settings were not saved. Check this service.',
-        preset:'Preset', name:'Display name', base:'Base URL', protocol:'Protocol', advanced:'Advanced settings', model:'Model ID', auth:'Authentication', header:'Header name', route:'Request path',
+        preset:'Quick preset', name:'Display name', base:'API URL', protocol:'Protocol', advanced:'Advanced settings', model:'Model ID', auth:'Authentication', header:'Header name', route:'Request path',
+        modelTip:'Paste the model value from the API example or choose a suggestion. Other IDs are allowed.',
+        instruction:'OCR instruction', instructionTip:'Leave empty to send files only. Add an extraction instruction if required by the model.',
+        stream:'Streaming', sync:'Synchronous', sse:'Streaming (SSE)', auto:'Automatic', resultFormat:'Result format', layout:'Layout tags (PAGE / BLOCK)', plain:'Plain text',
+        resultFormatTip:'Detect layout tags or Markdown automatically. Cropping requires explicit page numbers and coordinates.',
+        streamTip:'SSE sends a single request, without task polling. Enable it for longer documents if supported.',
+        accessToken:'Access Token', confirmKey:'Use the pending key for the new endpoint above', keyReview:'Check the new endpoint and confirm or re-enter your key.',
+        noDefault:'Not a default yet. Select the file types to use this service now.',
+        mismatch:'The endpoint does not match the protocol. Select the matching protocol or enter just the base URL.',
+        'chat-ocrLabel':'Document OCR · Chat Completions', 'openai-visionLabel':'Chat Completions OCR (legacy)', 'baidu-ocrLabel':'Baidu OCR', 'baidu-taskLabel':'Baidu document parsing (async)', customLabel:'Custom HTTP',
+        'chat-ocrTip':'JSON messages contain a user entry with images or PDFs in image_url. Files only by default; an OCR instruction and SSE are optional.',
+        'openai-visionTip':'Legacy image recognition uses a fixed instruction and does not accept PDFs. For files only, choose Document OCR · Chat Completions.',
+        'baidu-ocrTip':'Send a Base64 image in the image form field. Reads words_result or page_result. The path selects the product.',
+        'baidu-taskTip':'POST file_name and file_data, then POST task_id to the same path plus /query. Downloads Markdown on success. Check whether the API requires Bearer or Access Token.',
+        deepseekTip:'Use /v1/tools/ocr for documents and images, /v1/tools/asr for audio. Enter only the base URL.',
+        mistralTip:'Send document in JSON and read Markdown and figures from pages.', paddleTip:'Send model, file and fileType in JSON. Read layout and Markdown from layoutParsingResults.',
+        whisperTip:'Send file and model via multipart. Read text and segment timestamps when available.', customTip:'Map POST and result fields. Add a GET path to poll an asynchronous task.',
         encoding:'Encoding', file:'File field', text:'Result field', pollRoute:'Poll path', statusPath:'Status field', taskPath:'Task ID field', success:'Success state', failure:'Failure state',
         authNone:'None', authHeader:'Custom header', available:'Capabilities', assign:'Use as default', replace:'Replaces',
-        baseTip:'Use a trusted service. Files and the key go to this address. HTTP is for loopback only. Check your key after changing this address.',
+        baseTip:'Paste a full endpoint or a base URL. Known paths suggest the protocol. HTTP is for loopback only.',
         routeTip:'Endpoint relative to the base URL. Do not include a key.', fileTip:'Use dotted paths for JSON or literal keys for forms and multipart.',
         textTip:'Dot-separated path to the text in the JSON response.', pollRouteTip:'Use {task_id} in the polling path. Leave blank for synchronous responses.',
-        key:'API key', keyTip:'Stored in DSH credentials. Leave blank to keep the key. Changing the address, protocol or path clears unsaved input.',
+        key:'API key', keyTip:'Stored in DSH credentials, not in settings. Leave blank to keep the key for this endpoint.',
         keyRemove:'Remove stored key', keyReadOnly:'Read-only credentials', keyFailed:'Could not confirm the key change. Check credentials before retrying.', keyInvalid:'Use printable ASCII with no spaces.',
         keyUnavailable:'Credential status unavailable', keyMissing:'No key configured', keyConfigured:'Key configured', keyLegacy:'Using a previous Intake key', keyShared:'Using the shared DeepSeek key', retry:'Refresh',
         preview:'What the model sees', prompt:'System prompt', required:'required', disabled:'No services available. No intake tool or prompt is added.',
@@ -161,11 +194,20 @@ window.__ModuleLoader__.load({
         return h('details', null, h('summary', null, t('preview')), h('pre', { className:'di-preview' }, text));
       }
       const supported = s => s.id === 'legacy-audio' ? ['asr'] : s.id === 'legacy-document' ? recognitionRoles : presets.find(p => p.protocol === s.protocol)?.roles ?? roles;
+      function protocolLabel(id, t) {
+        const name = { deepseek:'DeepSeek', paddle:'PaddleOCR', mistral:'Mistral OCR', whisper:'Whisper' }[id] ?? t(id + 'Label');
+        const path = { deepseek:'/v1/tools/ocr · /v1/tools/asr', paddle:'/ocr/paddleocr', mistral:'/ocr', whisper:'/audio/transcriptions',
+          'baidu-ocr':'/ocr/v1/{service}', 'baidu-task':'/{service}/task', 'chat-ocr':'/chat/completions', 'openai-vision':'/chat/completions', custom:'/{path}' }[id];
+        return name + ' · POST ' + path;
+      }
+      const keyScope = s => JSON.stringify([s.base,s.route,s.auth,s.protocol,s.auth === 'header' && s.header]);
       function Editor({ initial, setup, credentials, revision, close, commit, busy, error, t, refresh }) {
         const modal = React.useRef(null), advanced = React.useRef(null), title = React.useId();
         const [draft, setDraft] = React.useState(initial.service);
-        const [preset, setPreset] = React.useState('0');
+        const [address, setAddress] = React.useState(null);
+        const manual = React.useRef(new Set());
         const [secret, setSecret] = React.useState('');
+        const [scope, setScope] = React.useState('');
         const [removeKey, setRemoveKey] = React.useState(false);
         const [confirm, setConfirm] = React.useState(false);
         const [choices, setChoices] = React.useState(initial.choices);
@@ -177,47 +219,96 @@ window.__ModuleLoader__.load({
         }, []);
         const isLegacy = ['legacy-document','legacy-audio'].includes(draft.id);
         const custom = draft.protocol === 'custom';
+        const chat = draft.protocol === 'chat-ocr';
+        const matched = address && splitEndpoint(address);
+        const mismatch = matched && matched.protocol !== draft.protocol && !(draft.protocol === 'openai-vision' && matched.protocol === 'chat-ocr');
         let destination;
-        try { destination = normalizeService(draft); } catch { /* No credential requests for incomplete drafts. */ }
+        // The model does not participate in key identity. It is fine to enter the key first.
+        try { if (!mismatch) destination = normalizeService({ ...draft, model:draft.model?.trim() || 'pending' }); } catch { /* Other incomplete fields must not initiate credential lookups. */ }
         const keyFor = useKeys(credentials, destination ? [destination] : [], revision);
         const key = destination ? keyFor(destination) : { status:'invalidService' };
         const token = secret.trim(), invalidKey = Boolean(secret && (!token || /[^\x21-\x7e]/.test(token)));
+        const needsReview = !!token && !!destination && keyScope(destination) !== scope;
         function update(changes) {
           if (busy) return;
-          if (['base','route','auth','protocol','header'].some(k => Object.hasOwn(changes, k))) {
-            setSecret(''); setRemoveKey(false);
-          }
           const next = { ...draft, ...changes };
+          if (keyScope(next) !== keyScope(draft)) setRemoveKey(false);
+          if (next.auth === 'none') setSecret('');
+          if (Object.hasOwn(changes, 'model') && initial.add && !manual.current.has('name')) {
+            next.name = next.model.trim() || presets.find(p => p.protocol === next.protocol).name;
+          }
           if (isLegacy) next.inheritLegacy = next.base === initial.service.base && initial.service.inheritLegacy;
           next.roles = next.roles.filter(r => supported(next).includes(r));
           setDraft(next); setProblem(''); setConfirm(false);
         }
         function pickPreset(index) {
+          if (index === '') return;
           const next = { ...presets[index], id:draft.id };
-          setPreset(index); setDraft(next); setSecret(''); setRemoveKey(false); setProblem('');
+          manual.current.clear();
+          setAddress(null); setDraft(next); setRemoveKey(false); setProblem('');
+          if (next.auth === 'none') setSecret('');
           if (advanced.current) advanced.current.open = next.protocol === 'custom';
           setChoices(next.roles.filter(r => initial.openRoles.includes(r)));
         }
-        const row = (k, child) => h('div', { className:'di-row', key:k }, label(t,k), child);
-        const field = k => row(k, h('input', { className:'di-control', 'aria-label':t(k), name:k, type:'text', value:draft[k] ?? '',
-          autoComplete:'off', spellCheck:false, disabled:busy, onChange:e => update({ [k]:e.target.value }) }));
+        function protocolChange(protocol, endpoint = {}) {
+          const known = presets.find(item => item.protocol === protocol && item.base === endpoint.base && item.route === endpoint.route);
+          const p = known ?? presets.find(item => item.protocol === protocol);
+          const changes = { ...p, base:initial.add && !manual.current.has('base') ? p.base : draft.base, ...endpoint };
+          if (!known && endpoint.route && ['baidu-ocr','baidu-task'].includes(protocol)) changes.name = endpoint.route.split('/').at(protocol === 'baidu-task' ? -2 : -1);
+          if (manual.current.has('name') || !initial.add) changes.name = draft.name;
+          if (manual.current.has('model') && (requiresModel(protocol) || protocol === 'custom')) changes.model = draft.model;
+          if (manual.current.has('auth') && protocol !== 'deepseek' && (protocol === 'baidu-task' || draft.auth !== 'access_token')) {
+            changes.auth = draft.auth; changes.header = draft.header;
+          }
+          if (advanced.current && protocol === 'custom') advanced.current.open = true;
+          setChoices(changes.roles.filter(r => manual.current.has('default-' + r) ? choices.includes(r) : initial.openRoles.includes(r) || choices.includes(r)));
+          update(changes);
+        }
+        function editField(k, value) {
+          manual.current.add(k);
+          if (k === 'base') {
+            setAddress(value);
+            const endpoint = splitEndpoint(value.trim());
+            if (endpoint && (!isLegacy || endpoint.protocol === 'deepseek')) {
+              if (endpoint.protocol === draft.protocol) {
+                const changes = { base:endpoint.base, route:endpoint.route };
+                if (draft.protocol === 'baidu-task' && !manual.current.has('auth') && initial.add) changes.auth = endpoint.auth || 'bearer';
+                if (initial.add && !manual.current.has('name') && ['baidu-ocr','baidu-task'].includes(endpoint.protocol)) {
+                  changes.name = presets.find(p => p.protocol === endpoint.protocol && p.route === endpoint.route)?.name
+                    ?? endpoint.route.split('/').at(endpoint.protocol === 'baidu-task' ? -2 : -1);
+                }
+                return update(changes);
+              }
+              if (!manual.current.has('protocol') && initial.add) return protocolChange(endpoint.protocol, endpoint);
+              if (draft.protocol === 'openai-vision' && endpoint.protocol === 'chat-ocr') {
+                return update({ base:endpoint.base, route:endpoint.route });
+              }
+            }
+          }
+          if (k === 'route' && !mismatch) setAddress(null);
+          update({ [k]:value });
+        }
+        const row = (k, child) => h('div', { className:'di-row', key:k },
+          k === 'protocol' ? h(Hint, { label:t(k),tip:t(draft.protocol + 'Tip') }) : label(t,k), child);
+        const field = k => row(k, h('input', { className:'di-control', 'aria-label':t(k), name:k, type:'text', value:k === 'base' ? address ?? draft.base : draft[k] ?? '',
+          list:k === 'model' ? title + '-models' : undefined, autoComplete:'off', spellCheck:false, disabled:busy, onChange:e => editField(k,e.target.value) }));
         const select = (k, opts, onChange, value=draft[k]) => row(k, h('select', { className:'di-control', name:k, 'aria-label':t(k), disabled:busy, value,
-          onChange:e => onChange ? onChange(e.target.value) : update({ [k]:e.target.value }) }, ...opts));
+          onChange:e => onChange ? onChange(e.target.value) : editField(k,e.target.value) }, ...opts));
         function changeRole(r, on) {
           update({ roles:on ? [...draft.roles, r] : draft.roles.filter(x => x !== r) });
           if (on && initial.openRoles.includes(r)) setChoices(previous => previous.includes(r) ? previous : [...previous, r]);
         }
         function invalid(field, message) {
-          if (advanced.current && field !== 'name') advanced.current.open = true;
+          if (advanced.current && !['base','model'].includes(field)) advanced.current.open = true;
           modal.current?.querySelector(`[name="${field}"]`)?.focus();
           setProblem(message ?? t('missing') + ' ' + t(field));
         }
         async function save(e) {
           e.preventDefault();
-          if (busy || invalidKey) return;
+          if (busy || invalidKey || mismatch) return;
           const required = ['name','base'];
           if (draft.protocol !== 'deepseek') required.push('route');
-          if (presets.find(p => p.protocol === draft.protocol)?.model) required.push('model');
+          if (requiresModel(draft.protocol)) required.push('model');
           if (draft.auth === 'header') required.push('header');
           if (custom) {
             if (draft.encoding !== 'binary') required.push('file');
@@ -234,6 +325,7 @@ window.__ModuleLoader__.load({
             if (/base|URL|HTTPS/i.test(err.message)) return invalid('base',t('invalidBase'));
             setProblem(t('invalidService')); return;
           }
+          if (needsReview) { setProblem(t('keyReview')); return; }
           if ((token || removeKey) && !key.writable) { setProblem(t('keyUnavailable')); return; }
           if (setup.services.some(s => s.id !== service.id && s.name === service.name)) return invalid('name',t('duplicate'));
           const services = initial.add ? [...setup.services, service] : setup.services.map(s => s.id === service.id ? service : s);
@@ -255,30 +347,44 @@ window.__ModuleLoader__.load({
           return commit({ services, defaults }, initial.revision);
         }
         const available = supported(draft);
+        const models = modelCandidates(draft.protocol);
+        const credentialLabel = draft.auth === 'access_token' ? 'accessToken' : 'key';
+        const endpointLabel = destination && destination.base + destination.route;
+        const protocolOptions = [...new Set(presets.map(p => p.protocol))].filter(id => id !== 'openai-vision' || draft.protocol === id);
         return h('dialog', { ref:modal, 'aria-labelledby':title, onCancel:e => { e.preventDefault(); if (!busy) close(); } },
           h('form', { onSubmit:save, 'aria-busy':busy },
-            h('strong', { id:title }, t(initial.add ? 'add' : 'editTitle')),
-            initial.add && select('preset', presets.map((p,i) => option(String(i), p.name)), pickPreset, preset),
-            field('name'),
-            draft.auth !== 'none' && row('key', h('input', { className:'di-control', type:'password', autoComplete:'new-password', spellCheck:false,
-              'aria-label':t('key'), disabled:busy || !key.writable || removeKey, placeholder:t(key.status), 'aria-invalid':invalidKey || undefined,
-              value:secret, onChange:e => setSecret(e.target.value) })),
+            h('div', { className:'di-bar' }, h('strong', { id:title }, t(initial.add ? 'add' : 'editTitle')),
+              initial.add && h('select', { className:'di-control di-shortcut', name:'preset', disabled:busy, 'aria-label':t('preset'), value:'', onChange:e => pickPreset(e.target.value) },
+                option('',t('preset')), ...presets.flatMap((p,i) => p.protocol === 'openai-vision' ? [] : [option(String(i),p.name)]))),
+            field('base'),
+            !isLegacy && select('protocol', protocolOptions.map(id => option(id,protocolLabel(id,t))), protocol => {
+              manual.current.add('protocol');
+              if (matched?.protocol === protocol) protocolChange(protocol, matched);
+              else if (mismatch) protocolChange(protocol, { base:matched.base });
+              else { setAddress(null); protocolChange(protocol); }
+            }),
+            mismatch && notice(t('mismatch')),
+            (requiresModel(draft.protocol) || custom) && field('model'),
+            !!models.length && h('datalist',{ id:title + '-models' }, ...models.map(id => option(id))),
+            draft.auth !== 'none' && row(credentialLabel, h('input', { className:'di-control', type:'password', autoComplete:'new-password', spellCheck:false,
+              'aria-label':t(credentialLabel), disabled:busy || !key.writable || removeKey, placeholder:t(key.status), 'aria-invalid':invalidKey || undefined,
+              value:secret, onChange:e => { setSecret(e.target.value); setScope(keyScope(destination)); setProblem(''); } })),
             h('div', { className:'di-wrap di-note' },
-              h('span', null, draft.base),
+              endpointLabel && (needsReview || endpointLabel !== (address ?? draft.base)) && h('span', null, endpointLabel),
               key.status === 'keyUnavailable' && button(t('retry'),refresh),
               key.writable === false && t('keyReadOnly'),
               key.stored && key.writable && check(t('keyRemove'),removeKey,setRemoveKey,{ disabled:busy || !!secret })),
+            needsReview && check(t('confirmKey'),false,() => { setScope(keyScope(destination)); setProblem(''); },{ name:'confirm-key', disabled:busy }),
             invalidKey && notice(t('keyInvalid')),
             h('details', { ref:advanced }, h('summary', null, t('advanced')),
-              field('base'),
-              !isLegacy && select('protocol', [...new Set(presets.map(s => s.protocol))].map(p => option(p)), protocol => {
-                const example = presets.find(p => p.protocol === protocol);
-                update({ ...example, base:draft.base, name:draft.name, protocol });
-              }),
-              draft.protocol !== 'deepseek' && select('auth', [option('bearer','Bearer'),option('header',t('authHeader')),option('none',t('authNone'))]),
+              field('name'),
+              draft.protocol !== 'deepseek' && select('auth', [option('bearer','Bearer'),
+                ...(draft.protocol === 'baidu-task' ? [option('access_token',t('accessToken'))] : []),option('header',t('authHeader')),option('none',t('authNone'))]),
               draft.auth === 'header' && field('header'),
               draft.protocol !== 'deepseek' && field('route'),
-              !['deepseek','baidu-ocr','baidu-task'].includes(draft.protocol) && field('model'),
+              chat && field('instruction'),
+              chat && select('stream',[option('off',t('sync')),option('on',t('sse')),option('auto',t('auto'))]),
+              chat && select('resultFormat',[option('auto',t('auto')),option('layout',t('layout')),option('markdown','Markdown'),option('text',t('plain'))]),
               custom && select('encoding', [option('json','JSON'),option('multipart','Multipart'),option('form','URL encoded'),option('binary','Binary')]),
               custom && draft.encoding !== 'binary' && field('file'), custom && field('text'), custom && field('pollRoute'),
               ...(custom && draft.pollRoute ? ['taskPath','statusPath','success','failure'].map(field) : []),
@@ -287,14 +393,17 @@ window.__ModuleLoader__.load({
             !!draft.roles.length && h('fieldset', { disabled:busy }, h('legend', null, t('assign')),
               ...roles.filter(r => draft.roles.includes(r)).map(r => {
                 const prior = setup.services.find(s => s.id === setup.defaults[r] && s.id !== draft.id);
-                return h('div', { key:r, className:'di-wrap' }, check(t(r),choices.includes(r), on => setChoices(on ? [...choices,r] : choices.filter(x => x !== r)),{ name:'default-' + r }),
+                return h('div', { key:r, className:'di-wrap' }, check(t(r),choices.includes(r), on => {
+                  manual.current.add('default-' + r); setChoices(on ? [...choices,r] : choices.filter(x => x !== r));
+                },{ name:'default-' + r }),
                   prior && h('small', null, t('replace') + ' ' + prior.name));
               })),
+            initial.add && !draft.roles.some(r => choices.includes(r)) && h('small', null, t('noDefault')),
             (problem || error) && notice(problem || t(error)), confirm && h('div', { className:'di-note' }, t('removeHint')),
             h('footer', { className:'di-bar' },
               !initial.add && button(t(confirm ? 'confirm' : 'remove'),remove,{ disabled:busy, name:'remove' }),
               button(t('cancel'),close,{ disabled:busy, className:'di-end', name:'cancel' }),
-              h('button', { type:'submit', className:'di-primary', disabled:busy || invalidKey || !draft.roles.length || (!!token && key.status === 'loading') }, t(busy ? 'saving' : 'save')))));
+              h('button', { type:'submit', className:'di-primary', disabled:busy || invalidKey || !!mismatch || needsReview || !draft.roles.length || (!!token && key.status === 'loading') }, t(busy ? 'saving' : 'save')))));
       }
       function Panel({ form, snapshot, setup, credentials, t }) {
         const advanced = React.useRef(null);
@@ -319,7 +428,8 @@ window.__ModuleLoader__.load({
           const service = s ?? { ...presets[0], id:crypto.randomUUID() };
           const openRoles = roles.filter(r => {
             const current = services.find(item => item.id === defaults[r] && item.roles.includes(r));
-            return !current || (!snapshot.value?.setup && keyFor(current).status === 'keyMissing');
+            if (snapshot.value?.setup) return false;
+            return !!current && keyFor(current).status === 'keyMissing';
           });
           setError(''); setEditor({ service, revision:snapshot.revision, add:!s, openRoles,
             choices:service.roles.filter(r => s ? s.id === defaults[r] : openRoles.includes(r)) });

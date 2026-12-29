@@ -7,7 +7,9 @@
 - [src/runtime.js](src/runtime.js)：读取凭据、过滤可用能力、按协议分派请求与拆分 PDF；[回归测试](test/runtime.test.js)。
 - [src/connection.js](src/connection.js)：旧版 DeepSeek 地址和凭据规则。
 - [src/tools.js](src/tools.js)：动态注册、批次路由、文件策略和结果呈现。
-- [src/adapters.js](src/adapters.js)：百度、千帆、视觉、语音、Mistral 和通用 HTTP 协议；[协议测试](test/adapters.test.js)。
+- [src/adapters.js](src/adapters.js)：各家 OCR、语音和通用 HTTP 协议；[协议测试](test/adapters.test.js)。
+- [src/chat.js](src/chat.js)：Chat Completions 文件输入和 SSE 解码；[地址与请求集成测试](test/endpoint.test.js)。
+- [src/layout.js](src/layout.js)：版面标记、跨页续文及插图引用；[解析测试](test/layout.test.js)。
 - [src/baidu-task.js](src/baidu-task.js)：百度异步文档解析的提交、查询和下载。
 - [src/deepseek.js](src/deepseek.js)：DeepSeek ASR、OCR 与音频格式校验。
 - [src/images.js](src/images.js)：将识别结果中的图片替换为本地资源引用；[图文集成测试](test/images.test.js)。

@@ -15,7 +15,8 @@ function checkRatio({ width, height }, w, h) {
 }
 
 async function raster(bytes, image, signal) {
-  const { page, width, height } = image;
+  const { page, normalized } = image;
+  let { width, height } = image;
   if (bytes.toString('ascii', 0, 5) === '%PDF-') {
     const { PDFiumLibrary } = await import('@hyzyla/pdfium');
     const library = await PDFiumLibrary.init();
@@ -23,17 +24,25 @@ async function raster(bytes, image, signal) {
     try {
       signal?.throwIfAborted();
       document = await library.loadDocument(bytes);
-      if (page > document.getPageCount()) throw Error('Invalid PDF figure page.');
+      if (page > document.getPageCount() || (normalized && image.pageCount != null && image.pageCount !== document.getPageCount())) {
+        throw Error('Invalid PDF figure page or page count.');
+      }
       const source = document.getPage(page - 1);
       const { originalWidth, originalHeight } = source.getOriginalSize();
-      checkRatio(image, originalWidth, originalHeight);
+      if (normalized) {
+        // The two 0–1000 axes are independent. Render the actual page at up to 144 dpi.
+        const scale = Math.min(2, Math.sqrt(pixels / (originalWidth * originalHeight)), 16384 / Math.max(originalWidth, originalHeight));
+        width = Math.floor(originalWidth * scale);
+        height = Math.floor(originalHeight * scale);
+        checkDimensions(width, height);
+      } else checkRatio(image, originalWidth, originalHeight);
       return await source.render({ width, height, render: 'bitmap', colorSpace: 'RGBA' });
     } finally {
       document?.destroy();
       library.destroy();
     }
   }
-  if (page !== 1) throw Error('Invalid raster figure page.');
+  if (page !== 1 || (normalized && image.pageCount != null && image.pageCount !== 1)) throw Error('Invalid raster figure page.');
   if (bytes.toString('latin1', 0, 8) === '\x89PNG\r\n\x1a\n') {
     // Check dimensions before inflation; the interlaced path has no inflation bound.
     if (bytes.length < 33 || bytes.toString('ascii', 12, 16) !== 'IHDR' || bytes[28] !== 0) throw Error('Unsupported PNG header.');
@@ -50,7 +59,8 @@ async function raster(bytes, image, signal) {
 
 export async function cropFigure(file, image, signal) {
   signal?.throwIfAborted();
-  const { page, width, height, box } = image;
+  const { page, normalized, box } = image;
+  const width = normalized ? 1000 : image.width, height = normalized ? 1000 : image.height;
   checkDimensions(width, height);
   if (!Number.isSafeInteger(page) || page < 1 || !Array.isArray(box) || box.length !== 4 || !box.every(Number.isFinite)) {
     throw Error('Missing figure page or coordinates.');
@@ -60,13 +70,13 @@ export async function cropFigure(file, image, signal) {
   const { bytes } = file;
   if (!(bytes instanceof Uint8Array) || bytes.length > 100 * 1024 ** 2) throw Error('Invalid or excessive figure source.');
   // Multiple figures often reference one page; retain at most one raster per live input.
-  const key = `${page}:${width}:${height}`;
+  const key = normalized ? `normalized:${page}:${image.pageCount}` : `${page}:${width}:${height}`;
   let source = recent.get(bytes);
   if (source?.key !== key) {
     const data = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const bitmap = await raster(data, image, signal);
     checkDimensions(bitmap.width, bitmap.height);
-    checkRatio(image, bitmap.width, bitmap.height);
+    if (!normalized) checkRatio(image, bitmap.width, bitmap.height);
     source = { ...bitmap, key };
     recent.set(bytes, source);
   }

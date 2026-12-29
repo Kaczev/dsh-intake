@@ -31,12 +31,21 @@ export async function parseBaiduTask(service, file, signal, request = fetch, wai
   if (file.bytes.length > limit * MIB) throw Error(`Baidu inline upload limit: ${limit} MiB.`);
   const stop = AbortSignal.any([signal, AbortSignal.timeout(300_000)]);
   const endpoint = service.base + service.route;
-  const headers = service.auth === 'none' ? {} : service.auth === 'header'
+  const queryAuth = service.auth === 'access_token';
+  const headers = service.auth === 'none' || queryAuth ? {} : service.auth === 'header'
     ? { [service.header]: service.key } : { Authorization: `Bearer ${service.key}` };
   async function post(suffix, fields) {
-    const response = await request(endpoint + suffix, {
-      method: 'POST', headers, body: new URLSearchParams(fields), signal: stop, redirect: 'error',
-    });
+    const url = new URL(endpoint + suffix);
+    if (queryAuth) url.searchParams.set('access_token', service.key);
+    let response;
+    try {
+      response = await request(url.href, {
+        method: 'POST', headers, body: new URLSearchParams(fields), signal: stop, redirect: 'error',
+      });
+    } catch {
+      signal.throwIfAborted();
+      throw Error('Baidu task request failed. Check the endpoint and credentials.');
+    }
     let payload;
     const raw = await readBounded(response, MIB);
     try { payload = JSON.parse(raw); } catch { throw Error('Invalid Baidu task response.'); }

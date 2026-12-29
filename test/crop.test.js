@@ -24,6 +24,9 @@ test('PDF figures use one-based pages, top-left coordinates and the reported res
   const file = { name: 'book.pdf', bytes: await pdf.save() };
   checkRed(await cropFigure(file, { ...region, page: 2 }, signal), 40, 15);
   checkRed(await cropFigure(file, { ...region, page: 2, box: [55, 7, 65, 17] }, signal), 10, 10);
+  const normalized = { page: 2, normalized: true, box: [550, 100, 950, 400], pageCount: 2 };
+  checkRed(await cropFigure(file, normalized, signal), 160, 60);
+  await assert.rejects(cropFigure(file, { ...normalized, pageCount: 3 }, signal), /page count/);
   await assert.rejects(cropFigure(file, { ...region, page: 3 }, signal), /page/);
   await assert.rejects(cropFigure(file, { ...region, height: 100 }, signal), /aspect ratio/);
 });
@@ -34,6 +37,7 @@ test('PNG and JPEG crops map downscaled coordinates to original raster pixels', 
   for (let y = 0; y < 50; y++) for (let x = 100; x < 200; x++) image.data.writeUInt32BE(0xff0000ff, 4 * (200 * y + x));
   for (const bytes of [PNG.sync.write(image), jpeg.encode(image, 95).data]) {
     checkRed(await cropFigure({ bytes }, region, signal), 80, 30);
+    checkRed(await cropFigure({ bytes }, { normalized: true, page: 1, box: [550, 100, 950, 400] }, signal), 80, 30);
     await assert.rejects(cropFigure({ bytes }, { ...region, height: 60 }, signal), /aspect ratio/);
   }
 });

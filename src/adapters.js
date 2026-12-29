@@ -1,6 +1,7 @@
 import { extname } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { MIB } from './deepseek.js';
+import { chatPayload, chatStream } from './chat.js';
 
 const types = new Map(Object.entries({
   jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif',
@@ -104,6 +105,7 @@ function submission(s, files) {
       const kind = image ? 'image_url' : 'document_url';
       return json({ model: s.model || 'mistral-ocr-latest', document: { type: kind, [kind]: dataURL(file) }, include_image_base64: s.keepImages !== false });
     }
+    case 'chat-ocr': return chatPayload(s, file, type);
     case 'openai-vision': {
       if (!['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(type)) throw new Error('Vision OCR needs JPEG, PNG, WebP or non-animated GIF images.');
       const content = [
@@ -306,11 +308,12 @@ function result(s, body, file) {
     }
     case 'paddle':
     case 'mistral': return layoutResult(s, body, file);
+    case 'chat-ocr':
     case 'openai-vision': {
       const choice = body.choices?.[0];
-      if (choice?.message?.refusal) throw new Error('The vision service declined this request.');
+      if (choice?.message?.refusal) throw new Error('The OCR service declined this request.');
       const text = string(choice?.message?.content);
-      return choice.finish_reason && choice.finish_reason !== 'stop' ? { text, status: 'The vision response may be incomplete.' } : { text };
+      return choice.finish_reason && choice.finish_reason !== 'stop' ? { text, status: 'The OCR response may be incomplete.' } : { text };
     }
     case 'whisper': return { text: transcript(body) };
     case 'custom': {
@@ -333,6 +336,7 @@ function authHeaders(s) {
 async function send(request, url, signal, auth, payload) {
   signal.throwIfAborted();
   const headers = payload?.type ? { ...auth, 'content-type': payload.type } : auth;
+  if (payload?.stream) headers.accept = 'text/event-stream';
   let response;
   try {
     response = await request(url, { method: payload ? 'POST' : 'GET', body: payload?.body, headers, signal, redirect: 'error' });
@@ -340,6 +344,10 @@ async function send(request, url, signal, auth, payload) {
   if (!response.ok || !response.body) {
     void response.body?.cancel().catch(() => {});
     throw new Error(`Recognition failed (HTTP ${response.status}).`);
+  }
+  const contentType = response.headers?.get('content-type') ?? '';
+  if (payload?.stream !== undefined && (/^text\/event-stream\b/i.test(contentType) || (payload.stream && !/json/i.test(contentType)))) {
+    return chatStream(response.body, signal);
   }
   const chunks = [];
   let size = 0;
@@ -395,7 +403,7 @@ function polling(s) {
 }
 
 export async function recognize(service, files, signal, request = globalThis.fetch) {
-  const deadline = AbortSignal.timeout(300_000);
+  const deadline = AbortSignal.timeout(service.protocol === 'chat-ocr' ? 1_790_000 : 300_000);
   const combined = signal ? AbortSignal.any([signal, deadline]) : deadline;
   combined.throwIfAborted();
   const auth = authHeaders(service);
@@ -403,7 +411,7 @@ export async function recognize(service, files, signal, request = globalThis.fet
   if (service.protocol === 'custom') parts(service.text || 'text');
   const poll = polling(service);
   files = files.map(({ bytes, name }) => ({ bytes: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength), name }));
-  const payload = submission(service, files);
+  const payload = await submission(service, files);
   try {
     let body = await send(request, url, combined, auth, payload);
     if (poll) body = await poll(body, request, combined, auth);

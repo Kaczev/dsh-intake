@@ -11,7 +11,7 @@ const signal = new AbortController().signal;
 const file = { name: '测试.pdf', bytes: Buffer.from('%PDF-') };
 
 test('all presets round-trip; every capability subset matches its schema', () => {
-  const services = presets.map((p, i) => ({ ...p, id: String(i) }));
+  const services = presets.map((p, i) => ({ ...p, id: String(i), model:p.protocol === 'chat-ocr' ? 'test-model' : p.model }));
   const setup = JSON.stringify({ services, defaults: {} });
   assert.deepEqual(parseSetup({ setup }).services, services.map(s => ({ ...s, inheritLegacy: false })));
   for (let mask = 0; mask < 8; mask++) {

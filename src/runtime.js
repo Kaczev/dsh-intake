@@ -3,6 +3,7 @@ import { audioType, createDeepSeekIntake, MIB } from './deepseek.js';
 import { parseBaiduTask } from './baidu-task.js';
 import { recognize } from './adapters.js';
 import { localize } from './images.js';
+import { parseLayout } from './layout.js';
 
 function currentSettings(config) {
   const value = {};
@@ -52,11 +53,12 @@ export async function processFiles(ctx, service, files, signal, request, markdow
   signal.throwIfAborted();
   const [file] = files;
   const settings = { ...service, key, keepImages: markdown && service.keepImages !== false, keepPages: service.keepPages !== false };
-  const result = service.protocol === 'deepseek' ? await deepseek(settings, file, signal, request, markdown)
+  const response = service.protocol === 'deepseek' ? await deepseek(settings, file, signal, request, markdown)
     : service.protocol === 'paddle' && /\.pdf$/i.test(file.name) ? await paddlePdf(settings, file, signal, request)
     : service.protocol === 'baidu-task' ? await parseBaiduTask(settings, file, signal, request)
     : await recognize(settings, files, signal, request);
-  if (service.role === 'asr') return result;
+  if (service.role === 'asr' || settings.resultFormat === 'text') return response;
+  const result = response.images?.length ? response : parseLayout(response, settings);
   if (!markdown) result.text = result.text.replace(/^<!-- page: (\d+) -->$/gm, 'Page $1');
   return localize(result, file, settings, signal, request);
 }

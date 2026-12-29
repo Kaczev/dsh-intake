@@ -1,6 +1,6 @@
 {
   "name": "dsh-intake",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Batch OCR and speech transcription with local Markdown and figure export for DeepSeek Harness.",
   "license": "MIT",
   "author": "Kaczev",

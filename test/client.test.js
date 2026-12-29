@@ -130,12 +130,91 @@ const typeKey = (view, value) => view.key.props.onChange({ target:{ value } });
 const presetIndex = protocol => String(presets.findIndex(p => p.protocol === protocol));
 const sharedKey = 'DEEPSEEK_API_KEY';
 
+test('pasted full Chat URL needs only an API key and freely entered model ID', async () => {
+  const rig = fixture();
+  (await rig.ready()).click('add');
+  rig.render().change('base','https://qianfan.baidubce.com/v2/chat/completions');
+  const form = await rig.ready();
+  assert.equal(form.field('protocol').props.value,'chat-ocr');
+  assert.match(form.text,/Chat Completions · POST \/chat\/completions/);
+  assert.equal(form.field('model').props.value,'');
+  assert.equal(form.field('default-doc').props.checked,true);
+  assert.equal(form.field('default-ocr').props.checked,true);
+  assert.equal(form.key.props.disabled,false);
+  typeKey(form,'example-test-key');
+  await rig.render().submit();
+  assert.equal(rig.calls.length,0);
+  assert.match(rig.render().text,/请填写 模型 ID/);
+  rig.render().change('model','unlimited-ocr-2');
+  const ready = await rig.ready();
+  assert.equal(ready.key.props.value,'example-test-key');
+  assert.equal(ready.field('name').props.value,'unlimited-ocr-2');
+  await ready.submit();
+  const saved = rig.setup().services.at(-1);
+  assert.equal(saved.base,'https://qianfan.baidubce.com/v2');
+  assert.equal(saved.route,'/chat/completions');
+  assert.equal(saved.model,'unlimited-ocr-2');
+  assert.equal(saved.auth,'bearer');
+  assert.equal(saved.instruction,'');
+  assert.equal(saved.resultFormat,'auto');
+  assert.equal(saved.stream,'off');
+  assert.equal(rig.setup().defaults.doc,saved.id);
+  assert.equal(rig.setup().defaults.ocr,saved.id);
+  assert.deepEqual(rig.remoteCalls.at(-1),['set',(await refsFor(saved)).own,'example-test-key']);
+  assert.doesNotMatch(JSON.stringify(rig.calls),/example-test-key/);
+});
+
+test('protocol conflicts block duplicate endpoint suffixes on edit and after a manual choice', async () => {
+  const existing = { ...presets.find(p => p.protocol === 'mistral'), id:'current' };
+  for (const edit of [false,true]) {
+    const rig = fixture({ value:{ setup:JSON.stringify({ services:[existing], defaults:{ doc:existing.id } }) } });
+    (await rig.ready()).click(edit ? 'edit-current' : 'add');
+    if (!edit) rig.render().change('protocol','whisper');
+    rig.render().change('base','https://gateway.example/prefix/v2/chat/completions');
+    assert.match(rig.render().text,/完整地址与所选协议不匹配/);
+    await rig.render().submit();
+    assert.equal(rig.calls.length,0);
+    rig.render().change('protocol','chat-ocr');
+    rig.render().change('model','next-generation-ocr');
+    rig.render().change('instruction','Extract Markdown.');
+    rig.render().change('stream','on');
+    rig.render().change('resultFormat','layout');
+    await (await rig.ready()).submit();
+    const saved = rig.setup().services.at(-1);
+    assert.equal(saved.base,'https://gateway.example/prefix/v2');
+    assert.equal(saved.route,'/chat/completions');
+    assert.equal(saved.model,'next-generation-ocr');
+    assert.equal(saved.instruction,'Extract Markdown.');
+    assert.equal(saved.stream,'on');
+    assert.equal(saved.resultFormat,'layout');
+  }
+});
+
+test('asynchronous service selects access token, no model; reassigning a staged key requires consent', async () => {
+  const rig = fixture();
+  (await rig.ready()).click('add');
+  rig.render().change('base','https://aip.baidubce.com/rest/2.0/brain/online/v2/unlimited-ocr-parser/task');
+  const form = await rig.ready();
+  assert.equal(form.field('protocol').props.value,'baidu-task');
+  assert.equal(form.field('auth').props.value,'access_token');
+  assert.equal(form.field('model'),undefined);
+  assert.equal(form.key.props['aria-label'],'Access Token');
+  typeKey(form,'staged-fixture');
+  rig.render().change('base','https://another.example/rest/2.0/brain/online/v2/unlimited-ocr-parser/task');
+  await (await rig.ready()).submit();
+  assert.equal(rig.calls.length,0);
+  rig.render().change('confirm-key',true);
+  await rig.render().submit();
+  assert.equal(rig.setup().services.at(-1).auth,'access_token');
+  assert.equal(rig.remoteCalls.at(-1)[0],'set');
+});
+
 test('both DSH credential injection forms, bilingual, two default services and no tool without credentials', async () => {
   const rig = fixture();
   const view = await rig.ready();
   assert.equal(rig.registration.key,'dsh-intake');
   assert.equal(rig.registration.locale,'settings.intake');
-  assert.equal(view.field('recognition').props['aria-label'],'文字识别');
+  assert.equal(view.field('recognition').props['aria-label'],'文档识别');
   assert.equal(view.field('recognition').props.value,'legacy-document');
   assert.equal(view.field('asr').props['aria-label'],'语音转写');
   assert.match(view.text,/文件会上传到所选服务，可能产生费用/);
@@ -144,7 +223,7 @@ test('both DSH credential injection forms, bilingual, two default services and n
   assert.match(view.preview,/不注册 intake/);
   assert.equal(view.all.filter(el => el.props?.role === 'tooltip').length,4);
   const english = await fixture({ version:'0.3.2', language:'en' }).ready();
-  assert.equal(english.field('recognition').props['aria-label'],'OCR');
+  assert.equal(english.field('recognition').props['aria-label'],'Document OCR');
   assert.equal(english.field('qa'),undefined);
   assert.match(english.text,/Files are uploaded to the selected service/);
   assert.match(english.preview,/No services/);
@@ -206,7 +285,7 @@ test('unified OCR clears unsupported routes; explicit split and output options s
   assert.match(rig.render().preview,/不注册 intake/);
 });
 
-test('legacy custom inheritance, writable own key only, route changes clear staged secrets', async () => {
+test('legacy custom inheritance, writable own key only, destination changes guard staged secrets', async () => {
   const base = 'https://example.com/api';
   const rig = fixture({ value:{ apiBaseUrl:base+'/', documentApiBaseUrl:base } });
   const [doc,audio] = rig.setup().services;
@@ -220,7 +299,11 @@ test('legacy custom inheritance, writable own key only, route changes clear stag
   assert.doesNotMatch(old.text,/DO-NOT-RENDER|移除已保存的密钥/);
   typeKey(old,'private-key-test');
   rig.render().change('base','https://elsewhere.example');
-  assert.equal((await rig.ready()).key.props.value,'');
+  assert.equal((await rig.ready()).key.props.value,'private-key-test');
+  await rig.render().submit();
+  assert.equal(rig.calls.length,0);
+  assert.equal(rig.remoteCalls.filter(([op]) => op === 'set').length,0);
+  typeKey(rig.render(),'');
   await rig.render().submit();
   assert.equal(rig.setup().services[1].inheritLegacy,false);
   assert.equal(rig.remoteCalls.filter(([op]) => op === 'set').length,0);
@@ -257,7 +340,7 @@ test('new presets fill only open roles; replacing an existing default requires s
   assert.equal(rig.remoteCalls.at(-1)[1],(await refsFor(services[2])).own);
   rig.render().click('add');
   rig.render().change('preset',presetIndex('whisper'));
-  assert.equal(rig.render().field('default-asr').props.checked,true);
+  assert.equal(rig.render().field('default-asr').props.checked,false);
   rig.render().click('cancel');
   assert.equal(rig.calls.length,1);
   rig.render().click('edit-' + defaults.ocr);
@@ -276,7 +359,10 @@ test('on first setup, unconfigured legacy defaults yield to the new preset, but 
   assert.equal(add.field('default-ocr').props.checked,true);
   typeKey(add,'discarded-key');
   rig.render().change('route','/ocr');
-  assert.equal((await rig.ready()).key.props.value,'');
+  assert.equal((await rig.ready()).key.props.value,'discarded-key');
+  await rig.render().submit();
+  assert.equal(rig.calls.length,0);
+  typeKey(rig.render(),'');
   await rig.render().submit();
   assert.equal(rig.setup().defaults.ocr,rig.setup().services[2].id);
   assert.equal(rig.remoteCalls.filter(([op]) => op === 'set').length,0);
@@ -285,11 +371,11 @@ test('on first setup, unconfigured legacy defaults yield to the new preset, but 
   assert.equal(rig.render().field('default-ocr').props.checked,false);
 });
 
-test('vision presets and ordinary services do not expose visual questions', async () => {
+test('Chat Completions and ordinary services do not expose visual questions', async () => {
   const rig = fixture();
   (await rig.ready()).click('add');
   assert.equal(rig.render().field('default-qa'),undefined);
-  rig.render().change('preset',presetIndex('openai-vision'));
+  rig.render().change('preset',presetIndex('chat-ocr'));
   assert.equal(rig.render().field('default-qa'),undefined);
   assert.equal(rig.render().field('role-qa'),undefined);
   assert.equal(rig.render().field('default-ocr').props.checked,true);
@@ -326,6 +412,8 @@ test('custom HTTP knows binary limitations, no-auth local services, poll paths a
   rig.render().click('add');
   rig.render().change('preset',presetIndex('custom'));
   rig.render().change('auth','none');
+  assert.equal(rig.render().field('default-asr').props.checked,false);
+  rig.render().change('default-asr',true);
   rig.render().change('encoding','binary');
   assert.equal(rig.render().field('role-qa'),undefined);
   assert.equal(rig.render().key,undefined);

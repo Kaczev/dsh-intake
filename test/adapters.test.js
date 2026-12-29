@@ -128,6 +128,97 @@ test('OpenAI vision performs OCR only and flags truncation', async () => {
   assert.match(parts[1].text, /^Transcribe the text/);
 });
 
+const chat = { protocol:'chat-ocr', auth:'bearer', key:'test-only', base:'https://qianfan.baidubce.com/v2', route:'/chat/completions', model:'future-ocr' };
+const answer = text => ({ choices:[{ message:{ content:text }, finish_reason:'stop' }] });
+const event = (content, finish_reason = null) => 'data: ' + JSON.stringify({ choices:[{ delta:{ content }, finish_reason }] }) + '\r\n\r\n';
+function chunks(text) {
+  const bytes = Buffer.from(text);
+  return new Response(new ReadableStream({ start(controller) {
+    for (let i = 0; i < bytes.length; i += 3) controller.enqueue(bytes.subarray(i, i + 3));
+    controller.close();
+  } }), { headers:{'content-type':'text/event-stream; charset=utf-8'} });
+}
+
+test('Chat OCR defaults to one file-only user message and returns unmodified layout markers', async () => {
+  const raw = '<PAGE><BLOCK>text[1,2,3,4]<FORK>测试\n';
+  for (const [source, mime] of [[image, 'image/png'], [pdf, 'application/pdf']]) {
+    const { calls, promise } = run(chat, [answer(raw)], [source]);
+    assert.deepEqual(await promise, { text:raw });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, 'https://qianfan.baidubce.com/v2/chat/completions');
+    assert.equal(calls[0].headers.authorization, 'Bearer test-only');
+    assert.equal(calls[0].redirect, 'error');
+    assert.deepEqual(JSON.parse(calls[0].body), { model:'future-ocr', stream:false, messages:[{ role:'user', content:[
+      { type:'image_url', image_url:{ url:`data:${mime};base64,${Buffer.from(source.bytes).toString('base64')}` } },
+    ] }] });
+  }
+});
+
+test('Chat OCR accepts gateway prefixes, optional instructions, custom headers, and JSON on stream requests', async () => {
+  const s = { ...chat, stream:'on', instruction:' OCR only. ', base:'https://gateway.test/a/v1', auth:'header', header:'X-Token' };
+  const { calls, promise } = run(s, [answer('ok')]);
+  assert.equal((await promise).text, 'ok');
+  assert.equal(calls[0].url, 'https://gateway.test/a/v1/chat/completions');
+  assert.equal(calls[0].headers['x-token'], 'test-only');
+  assert.equal(calls[0].headers.accept, 'text/event-stream');
+  assert.deepEqual(JSON.parse(calls[0].body).messages[0].content[1], { type:'text', text:'OCR only.' });
+});
+
+test('Chat OCR auto selects SSE for longer PDFs without modifying the file', async () => {
+  const { PDFDocument } = await import('pdf-lib');
+  const doc = await PDFDocument.create();
+  for (let i = 1; i <= 6; i++) {
+    doc.addPage();
+    if (i < 5) continue;
+    const bytes = Buffer.from(await doc.save());
+    const { calls, promise } = run({ ...chat, stream:'auto' }, [answer('ok')], [{ ...pdf, bytes }]);
+    await promise;
+    const body = JSON.parse(calls[0].body);
+    assert.equal(body.stream, i === 6);
+    assert.equal(body.messages[0].content[0].image_url.url, 'data:application/pdf;base64,' + bytes.toString('base64'));
+  }
+});
+
+test('Chat OCR joins split SSE markers, UTF-8, role and usage-only events, and reports truncation', async () => {
+  const stream = ': keepalive\n\ndata: {"choices":[{"delta":{"role":"assistant"}}]}\n\n' + event('<PA') + event('GE>文档')
+    + event('\n尾', 'length') + 'data: {"choices":[],"usage":{}}\n\ndata: [DONE]\n\n';
+  const s = { ...chat, stream:'on' };
+  const result = await run(s, [chunks(stream)]).promise;
+  assert.equal(result.text, '<PAGE>文档\n尾');
+  assert.match(result.status, /incomplete/);
+  assert.deepEqual(await run(s, [chunks(event('text', 'stop'))]).promise, { text:'text' });
+  assert.match((await run(s, [chunks(event('partial'))]).promise).status, /incomplete/);
+  const truncated = answer('partial');
+  truncated.choices[0].finish_reason = 'length';
+  assert.match((await run(chat, [truncated]).promise).status, /incomplete/);
+});
+
+test('Chat OCR rejects unsupported files, missing IDs, oversized payloads, malformed and failed events', async () => {
+  for (const [s, source] of [[{ ...chat, model:'' }, image], [chat, { name:'memo.docx', bytes:Buffer.from('x') }],
+    [chat, { name:'big.png', bytes:Buffer.alloc(10 * 1024 ** 2 + 1) }]]) {
+    const { calls, promise } = run(s, [], [source]);
+    await assert.rejects(promise, /Chat OCR/);
+    assert.equal(calls.length, 0);
+  }
+  for (const line of ['data: {"error":{"message":"test-only"}}', 'data: invalid test-only', 'event: error\ndata: test-only', 'data: [DONE]']) {
+    const { calls, promise } = run({ ...chat, stream:'on' }, [chunks(line + '\n\n')]);
+    await assert.rejects(promise, error => /Chat OCR stream/.test(error.message) && !error.message.includes(chat.key));
+    assert.equal(calls.length, 1);
+  }
+});
+
+test('Chat OCR aborts an otherwise idle stream without submitting another request', async () => {
+  const stop = new AbortController();
+  let cancelled = false;
+  const idle = new ReadableStream({ cancel() { cancelled = true; } });
+  const { calls, promise } = run({ ...chat, stream:'on' }, [new Response(idle)], [image], stop.signal);
+  await new Promise(resolve => setImmediate(resolve));
+  stop.abort();
+  await assert.rejects(promise, { name:'AbortError' });
+  assert.equal(cancelled, true);
+  assert.equal(calls.length, 1);
+});
+
 test('Whisper sends multipart with model and MIME and enforces audio limit', async () => {
   const s = example('whisper', { model: 'compatible' });
   const { calls, promise } = run(s, [{ text: 'audio' }], [{ name: 'recording.m4a', bytes: Buffer.from('1') }]);
