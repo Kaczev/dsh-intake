@@ -130,33 +130,80 @@ const typeKey = (view, value) => view.key.props.onChange({ target:{ value } });
 const presetIndex = protocol => String(presets.findIndex(p => p.protocol === protocol));
 const sharedKey = 'DEEPSEEK_API_KEY';
 
-test('both DSH credential injection forms, bilingual, compact four roles and no tool without credentials', async () => {
+test('both DSH credential injection forms, bilingual, two default services and no tool without credentials', async () => {
   const rig = fixture();
   const view = await rig.ready();
   assert.equal(rig.registration.key,'dsh-intake');
   assert.equal(rig.registration.locale,'settings.intake');
-  assert.equal(view.field('ocr').props['aria-label'],'文字识别');
+  assert.equal(view.field('recognition').props['aria-label'],'文字识别');
+  assert.equal(view.field('recognition').props.value,'legacy-document');
+  assert.equal(view.field('asr').props['aria-label'],'语音转写');
+  assert.match(view.text,/文件会上传到所选服务，可能产生费用/);
+  assert.doesNotMatch(view.text,/图文问答/);
   assert.equal(view.field('asr').props.value,'legacy-audio');
   assert.match(view.preview,/不注册 intake/);
   assert.equal(view.all.filter(el => el.props?.role === 'tooltip').length,4);
   const english = await fixture({ version:'0.3.2', language:'en' }).ready();
-  assert.equal(english.field('qa').props['aria-label'],'Visual Q&A');
+  assert.equal(english.field('recognition').props['aria-label'],'OCR');
+  assert.equal(english.field('qa'),undefined);
+  assert.match(english.text,/Files are uploaded to the selected service/);
   assert.match(english.preview,/No services/);
   rig.dispose(); assert.deepEqual(rig.released,['panel','locale']);
 });
 
-test('dynamic preview uses actual defaults and shared key updates; question remains exportable', async () => {
+test('dynamic preview follows enabled services and credential changes without offering questions', async () => {
   const rig = fixture({ configured:[sharedKey] });
-  assert.match((await rig.ready()).preview,/transcribe audio/);
+  assert.match((await rig.ready()).preview,/transcribe audio/i);
+  assert.equal(rig.render().field('qa'),undefined);
+  assert.doesNotMatch(rig.render().preview,/question|incur charges|uploaded/i);
+  assert.match(rig.render().text,/2 \/ 2 项可用/);
   await rig.render().click('off');
   assert.match(rig.render().preview,/不注册 intake/);
-  await rig.render().change('qa','legacy-document');
-  assert.match(rig.render().preview,/question \(必填\)/);
+  await rig.render().change('recognition','legacy-document');
+  assert.match(rig.render().preview,/path \(必填\)/);
   assert.match(rig.render().preview,/output_path/);
   assert.doesNotMatch(rig.render().preview,/transcribe audio/);
   assert.deepEqual(rig.calls.map(x => x.revision),[4,5]);
   rig.stored.clear(); rig.notify();
   assert.match((await rig.ready()).preview,/不注册 intake/);
+});
+
+test('unified OCR clears unsupported routes; explicit split and output options survive edits and deletion', async () => {
+  const image = { ...presets.find(p => p.protocol === 'baidu-ocr'), id:'image', auth:'none' };
+  const doc = { ...presets.find(p => p.protocol === 'paddle'), id:'both', auth:'none' };
+  const setup = JSON.stringify({ services:[image,doc], defaults:{ ocr:'image', doc:'both', asr:'' } });
+  const rig = fixture({ value:{ setup } });
+  const panel = await rig.ready();
+  assert.equal(panel.field('recognition').props.value,'@split');
+  assert.match(panel.text,/按文件类型/);
+  assert.equal(panel.field('keepImages').props.checked,true);
+  assert.equal(panel.field('keepPages').props.checked,true);
+  assert.match(panel.preview,/figures/);
+  await panel.change('keepImages',false);
+  assert.doesNotMatch(rig.render().preview,/figures/);
+  await rig.render().change('keepPages',false);
+  assert.deepEqual(rig.setup().defaults,{ ocr:'image', doc:'both', asr:'' });
+  await rig.render().change('recognition','image');
+  assert.equal(rig.render().field('recognition').props.value,'image');
+  assert.deepEqual(rig.setup().defaults,{ ocr:'image', doc:'', asr:'' });
+  await rig.render().change('recognition','both');
+  assert.deepEqual(rig.setup().defaults,{ ocr:'both', doc:'both', asr:'' });
+  await rig.render().change('ocr','');
+  assert.equal(rig.render().field('recognition').props.value,'@split');
+  rig.render().click('edit-both');
+  rig.render().change('name','Renamed');
+  await rig.render().submit();
+  assert.equal(rig.setup().keepImages,false);
+  assert.equal(rig.setup().keepPages,false);
+  assert.deepEqual(rig.setup().defaults,{ ocr:'', doc:'both', asr:'' });
+  rig.render().click('edit-image');
+  rig.render().click('remove');
+  await rig.render().click('remove');
+  assert.equal(rig.setup().keepImages,false);
+  assert.equal(rig.setup().keepPages,false);
+  await rig.render().change('recognition','');
+  assert.deepEqual(rig.setup().defaults,{ ocr:'', doc:'', asr:'' });
+  assert.match(rig.render().preview,/不注册 intake/);
 });
 
 test('legacy custom inheritance, writable own key only, route changes clear staged secrets', async () => {
@@ -238,13 +285,39 @@ test('on first setup, unconfigured legacy defaults yield to the new preset, but 
   assert.equal(rig.render().field('default-ocr').props.checked,false);
 });
 
+test('vision presets and ordinary services do not expose visual questions', async () => {
+  const rig = fixture();
+  (await rig.ready()).click('add');
+  assert.equal(rig.render().field('default-qa'),undefined);
+  rig.render().change('preset',presetIndex('openai-vision'));
+  assert.equal(rig.render().field('default-qa'),undefined);
+  assert.equal(rig.render().field('role-qa'),undefined);
+  assert.equal(rig.render().field('default-ocr').props.checked,true);
+});
+
+test('a former Q&A-only service stays editable but sends no files until assigned to OCR', async () => {
+  const old = { ...presets.find(p => p.protocol === 'openai-vision'), id:'vision', roles:['qa'], auth:'none' };
+  const rig = fixture({ value:{ setup:JSON.stringify({ services:[old], defaults:{ qa:old.id } }) } });
+  const panel = await rig.ready();
+  assert.equal(panel.field('recognition').props.value,'');
+  assert.match(panel.preview,/不注册 intake/);
+  panel.click('edit-vision');
+  assert.equal(rig.render().field('default-ocr').props.checked,false);
+  assert.equal(rig.render().field('default-qa'),undefined);
+  rig.render().click('cancel');
+  await rig.render().change('recognition',old.id);
+  assert.equal(rig.setup().defaults.ocr,old.id);
+  assert.equal(rig.setup().defaults.doc,'');
+  assert.doesNotMatch(rig.render().preview,/question|不注册 intake/i);
+});
+
 test('failed credential reads cannot authorize an implicit switch or expose stale key data', async () => {
   const rig = fixture({ describe:() => ({ ok:false }) });
   const panel = await rig.ready();
   assert.match(panel.text,/无法读取凭据状态/);
   panel.click('add');
   const editor = await rig.ready();
-  assert.equal(editor.field('default-qa').props.checked,false);
+  assert.equal(editor.field('default-doc').props.checked,false);
   assert.equal(editor.key.props.disabled,true);
 });
 
@@ -267,8 +340,8 @@ test('custom HTTP knows binary limitations, no-auth local services, poll paths a
   rig.render().change('statusPath','data.status');
   await rig.render().submit();
   assert.equal(rig.setup().services[2].statusPath,'data.status');
-  assert.equal(rig.setup().defaults.qa,'');
-  assert.match((await rig.ready()).preview,/transcribe audio/);
+  assert.equal(rig.setup().defaults.qa,undefined);
+  assert.match((await rig.ready()).preview,/transcribe audio/i);
   assert.doesNotMatch(rig.render().preview,/visual questions/);
 });
 

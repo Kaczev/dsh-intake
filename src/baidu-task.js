@@ -12,6 +12,19 @@ async function readBounded(response, limit) {
   return Buffer.concat(chunks).toString('utf8');
 }
 
+// Resolve only relative image links against the Markdown object's directory.
+// Do not inherit signed query parameters or fetch the images here.
+function resolveFigures(text, url) {
+  const directory = new URL('.', url);
+  const links = /(!\[[^\]\n]{0,2048}\]\(\s*<?|<img\b[^>]*?\ssrc\s*=\s*["'])([^\s)<>"']+)/gi;
+  return text.replace(links, (original, prefix, src) => {
+    if (src.length > 8192 || /^(?:[a-z][\w+.-]*:|\/\/|[?#])/i.test(src) || src.includes('\\')) return original;
+    const target = URL.parse(src, directory);
+    if (!target || target.origin !== directory.origin || target.username || target.password) return original;
+    return prefix + target.href;
+  });
+}
+
 export async function parseBaiduTask(service, file, signal, request = fetch, wait = delay) {
   if (!/\.(pdf|jpe?g|png|bmp|tiff?|ofd|docx?|txt|wps|pptx?)$/i.test(file.name)) throw Error('Baidu document parsing requires a supported file extension.');
   const limit = /\.(?:jpe?g|png|bmp|tiff?)$/i.test(file.name) ? 10 : 50;
@@ -51,7 +64,7 @@ export async function parseBaiduTask(service, file, signal, request = fetch, wai
       const response = await request(url.href, { signal: stop, redirect: 'error', credentials: 'omit' });
       const text = await readBounded(response, 48 * MIB);
       if (!text.trim()) throw Error('Baidu returned empty Markdown.');
-      return { text };
+      return { text: service.keepImages === false ? text : resolveFigures(text, url) };
     }
     throw Error('Baidu document parsing timed out.');
   } catch (error) {

@@ -1,14 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { recognize } from '../src/adapters.js';
+import { parseBaiduTask } from '../src/baidu-task.js';
 import { presets } from '../src/shared.js';
 
 const image = { name: '一.png', bytes: new Uint8Array([137, 80, 78, 71, 255, 254]) };
 const pdf = { name: 'article.pdf', bytes: Buffer.from('%PDF-1.7') };
 const example = (protocol, options) => ({ ...presets.find(p => p.protocol === protocol), key: 'test-only', ...options });
-function run(service, replies, files = [image], question, signal) {
+function run(service, replies, files = [image], signal) {
   const calls = [];
-  const promise = recognize(service, files, question, signal, async (url, init) => {
+  const promise = recognize(service, files, signal, async (url, init) => {
     calls.push({ url, ...init });
     const reply = replies.shift();
     if (reply instanceof Error) throw reply;
@@ -34,6 +35,15 @@ test('Baidu form OCR handles general words and PP-OCR lines without PDF first-pa
   await assert.rejects(run(s, [{ words_result: [], words_result_num: 2 }]).promise, /line count/);
 });
 
+test('Baidu async resolves relative image references without reusing the signed Markdown query', async () => {
+  const s = example('baidu-task');
+  const replies = [Response.json({ result:{ task_id:'job' } }), Response.json({ result:{ status:'success',
+    markdown_url:'https://files.bcebos.com/job/doc.md?signature=secret' } }),
+    new Response('![fig](./img/one.png) <img src="two.png"> [link](three.png) ![a](https://other.test/f.jpg)')];
+  const result = await parseBaiduTask(s, pdf, AbortSignal.timeout(1000), async () => replies.shift(), async () => {});
+  assert.equal(result.text, '![fig](https://files.bcebos.com/job/img/one.png) <img src="https://files.bcebos.com/job/two.png"> [link](three.png) ![a](https://other.test/f.jpg)');
+});
+
 test('Paddle uses raw Base64, correct fileType, Markdown + fallback, and flags incomplete PDFs', async () => {
   const s = example('paddle');
   const result = { dataInfo: { numPages: 3 }, layoutParsingResults: [
@@ -41,10 +51,11 @@ test('Paddle uses raw Base64, correct fileType, Markdown + fallback, and flags i
   ] };
   const { calls, promise } = run(s, [{ result }], [pdf]);
   const answer = await promise;
-  assert.equal(answer.text, '# Page\n\nB');
+  assert.equal(answer.text, '<!-- page: 1 -->\n\n# Page\n\n<!-- page: 2 -->\n\nB');
   assert.equal(answer.pageCount, 2);
   assert.match(answer.status, /Incomplete/);
-  assert.deepEqual(JSON.parse(calls[0].body), { model: 'paddleocr-vl-0.9b', file: pdf.bytes.toString('base64'), fileType: 0, visualize: false });
+  assert.deepEqual(JSON.parse(calls[0].body), { model: 'paddleocr-vl-0.9b', file: pdf.bytes.toString('base64'), fileType: 0, visualize: false,
+    useDocOrientationClassify: false, useDocUnwarping: false });
   const png = run(s, [{ result: { layoutParsingResults: result.layoutParsingResults.slice(0, 1) } }]);
   assert.equal((await png.promise).pageCount, 1);
   assert.equal(JSON.parse(png.calls[0].body).fileType, 1);
@@ -53,22 +64,68 @@ test('Paddle uses raw Base64, correct fileType, Markdown + fallback, and flags i
 
 test('Mistral OCR sorts pages and rejects duplicate indices', async () => {
   const pages = [{ index: 1, markdown: 'B' }, { index: 0, markdown: 'A' }];
-  const s = example('mistral');
+  const s = example('mistral', { keepPages:false });
   const { calls, promise } = run(s, [{ pages }], [pdf]);
   assert.equal((await promise).text, 'A\n\nB');
   assert.match(JSON.parse(calls[0].body).document.document_url, /^data:application\/pdf;base64,/);
   await assert.rejects(run(s, [{ pages: [pages[1], pages[1]] }]).promise, /duplicate/);
 });
 
-test('OpenAI vision sends ordered images in one request and flags truncation', async () => {
+test('Paddle rewrites repeated page-specific image IDs and preserves captions and ordering', async () => {
+  const s = example('paddle', { pageOffset: 10 });
+  const result = { dataInfo: { pages: [{ width: 80, height: 100 }, { width: 60, height: 90 }] }, layoutParsingResults: [
+    { markdown: { text: 'A ![Fig 1](imgs/foo.jpg) B', images: { 'imgs/foo.jpg': 'https://files.test/one' } } },
+    { markdown: { text: 'C <img src="imgs/foo.jpg" width="60"> D', images: { 'imgs/foo.jpg': 'https://files.test/two' } } },
+  ] };
+  const out = await run(s, [{ result }], [pdf]).promise;
+  assert.deepEqual(out.images.map(i => i.page), [11, 12]);
+  assert.deepEqual(out.images.map(i => i.src), ['https://files.test/one', 'https://files.test/two']);
+  assert.notEqual(out.images[0].id, out.images[1].id);
+  assert.equal(out.text, `<!-- page: 11 -->\n\nA ![Fig 1](${out.images[0].id}) B\n\n<!-- page: 12 -->\n\nC ![](${out.images[1].id}) D`);
+});
+
+test('Paddle layout preserves tables and crops only if the source dimensions match an uncorrected page', async () => {
+  const result = { dataInfo: { width:100, height:80 }, layoutParsingResults: [{ prunedResult: { parsing_res_list: [
+    { block_label:'text', block_content:'start' },
+    { block_label:'image', block_bbox:[10,10,30,50] },
+    { block_label:'table', block_content:'<table></table>' },
+    { block_label:'chart', block_bbox:[5,10,80,120] },
+  ] } }] };
+  const s = example('paddle');
+  const out = await run(s, [{ result }]).promise;
+  assert.equal(out.images.length, 1);
+  assert.deepEqual(out.images[0], { id:out.images[0].id, page:1, box:[10,10,30,50], width:100, height:80 });
+  assert.equal(out.text, `start\n\n![](${out.images[0].id})\n\n<table></table>`);
+  for (const prep of [{ angle:90 }, { model_settings:{ use_doc_unwarping:true } }]) {
+    result.layoutParsingResults[0].prunedResult.doc_preprocessor_res = prep;
+    assert.deepEqual((await run(s, [{ result }]).promise).images, []);
+  }
+});
+
+test('Mistral requests inline images, maps Base64 and geometry, and restores separate table content', async () => {
+  const pages = [{ index:0, dimensions:{ width:100, height:80 }, markdown:'[tbl-0.html](tbl-0.html) ![scan](img-0.jpeg)',
+    tables:[{ id:'tbl-0.html', content:'<table>3</table>' }],
+    images:[{ id:'img-0.jpeg', image_base64:'/9j/AA==', top_left_x:0, top_left_y:0, bottom_right_x:20, bottom_right_y:50 }] }];
+  const s = example('mistral');
+  const { calls, promise } = run(s, [{ pages }], [pdf]);
+  const out = await promise;
+  assert.equal(JSON.parse(calls[0].body).include_image_base64, true);
+  assert.equal(out.text, `<!-- page: 1 -->\n\n<table>3</table> ![scan](${out.images[0].id})`);
+  assert.equal(out.images[0].src, 'data:image/jpeg;base64,/9j/AA==');
+  assert.deepEqual(out.images[0].box, [0,0,20,50]);
+  const noImages = run({ ...s, keepImages:false }, [{ pages }], [pdf]);
+  assert.deepEqual((await noImages.promise).images, []);
+  assert.equal(JSON.parse(noImages.calls[0].body).include_image_base64, false);
+});
+
+test('OpenAI vision performs OCR only and flags truncation', async () => {
   const reply = { choices: [{ message: { content: 'A' }, finish_reason: 'length' }] };
-  const { calls, promise } = run(example('openai-vision'), [reply], [image, { name: '2.jpg', bytes: Buffer.from('ABC') }], 'Compare');
+  const { calls, promise } = run(example('openai-vision'), [reply], [image]);
   assert.match((await promise).status, /incomplete/);
   assert.equal(calls.length, 1);
   const parts = JSON.parse(calls[0].body).messages.at(-1).content;
   assert.equal(parts[0].image_url.url, 'data:image/png;base64,iVBOR//+');
-  assert.equal(parts[1].image_url.url, 'data:image/jpeg;base64,QUJD');
-  assert.equal(parts[2].text, 'Compare');
+  assert.match(parts[1].text, /^Transcribe the text/);
 });
 
 test('Whisper sends multipart with model and MIME and enforces audio limit', async () => {
@@ -81,13 +138,23 @@ test('Whisper sends multipart with model and MIME and enforces audio limit', asy
   await assert.rejects(run(s, [], [{ name: 'big.mp3', bytes: Buffer.alloc(26 * 1024 ** 2) }]).promise, /25 MiB/);
 });
 
-test('Custom mappings support nested file and arrays in results, questions, API-key headers', async () => {
+test('Whisper timestamps preserve full text, falling back when segments are incomplete', async () => {
+  const s = example('whisper');
+  const audio = [{ name:'recording.mp3', bytes:Buffer.from('1') }];
+  const reply = { text:'A B', segments:[{ start:1.23, text:'A' }, { start:3723.45, text:' B' }] };
+  const { calls, promise } = run(s, [reply], audio);
+  assert.equal((await promise).text, '[00:00:01] A\n[01:02:03] B');
+  assert.equal(calls[0].body.get('response_format'), 'verbose_json');
+  assert.equal((await run(s, [{ ...reply, text:'A B C' }], audio).promise).text, 'A B C');
+});
+
+test('Custom mappings support nested file and arrays in results and API-key headers', async () => {
   const s = example('custom', { file: 'input.image', text: 'pages.lines.text', auth: 'header', header: 'X-Key' });
-  const { calls, promise } = run(s, [{ pages: [{ lines: [{ text: 'A' }] }, { lines: [{ text: 'B' }] }] }], [image], 'Q');
+  const { calls, promise } = run(s, [{ pages: [{ lines: [{ text: 'A' }] }, { lines: [{ text: 'B' }] }] }], [image]);
   assert.equal((await promise).text, 'A\nB');
   assert.equal(calls[0].headers['x-key'], 'test-only');
   assert.equal(calls[0].headers.authorization, undefined);
-  assert.deepEqual(JSON.parse(calls[0].body), { input: { image: 'iVBOR//+' }, question: 'Q' });
+  assert.deepEqual(JSON.parse(calls[0].body), { input: { image: 'iVBOR//+' } });
   await assert.rejects(run({ ...s, file: '__proto__.x' }, []).promise, /field path/);
 });
 
@@ -123,11 +190,11 @@ test('Custom polling GET uses the same base, auth, configured paths and final te
 test('Aborts before upload and while waiting for a task without retrying', async () => {
   const s = example('custom', { pollRoute: '/jobs/{task_id}' });
   const abort = new AbortController();
-  const { calls, promise } = run(s, [{ task_id: 'id' }, { status: 'pending' }], [image], undefined, abort.signal);
+  const { calls, promise } = run(s, [{ task_id: 'id' }, { status: 'pending' }], [image], abort.signal);
   setImmediate(() => abort.abort());
   await assert.rejects(promise, { name: 'AbortError' });
   assert.equal(calls.length, 2);
-  const again = run(s, [], [image], undefined, abort.signal);
+  const again = run(s, [], [image], abort.signal);
   await assert.rejects(again.promise, { name: 'AbortError' });
   assert.equal(again.calls.length, 0);
 });

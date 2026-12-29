@@ -7,7 +7,8 @@ window.__ModuleLoader__.load({
     function createClient(React) {
       const h = React.createElement;
       const namespace = 'dsh-intake', locale = 'settings.intake';
-      const roles = ['ocr', 'doc', 'qa', 'asr'];
+      const recognitionRoles = ['ocr', 'doc'];
+      const roles = [...recognitionRoles, 'asr'];
       const css = `
         .dsh-intake { container-type:inline-size; color:var(--dsw-alias-label-primary); font-size:14px; line-height:1.5; }
         .dsh-intake * { box-sizing:border-box; min-width:0; }
@@ -49,9 +50,11 @@ window.__ModuleLoader__.load({
         }
       `;
       const zh = {
-        ocr:'文字识别', doc:'文档解析', qa:'图文问答', asr:'语音识别',
-        ocrTip:'提取图片、截图和扫描图上的文字。', docTip:'读取文档内容和版面，不替代 Office 的转换、渲染和编辑。',
-        qaTip:'根据视觉内容回答问题。关闭后不提供 question 参数。', asrTip:'将音频中的语音转写为文字。',
+        recognition:'文字识别', ocr:'图片', doc:'文档', asr:'语音转写', byType:'按文件类型',
+        recognitionTip:'为图片和文档选择识别服务。不支持的类型会关闭。也可在高级设置中分别选择。',
+        asrTip:'将音频中的语音转写为文字。', upload:'文件会上传到所选服务，可能产生费用。',
+        keepImages:'保留插图', keepImagesTip:'按服务返回的图片或位置保留插图。未提供相关信息时只保留文字。',
+        keepPages:'保留页码', keepPagesTip:'为分页识别结果添加页码标记。',
         loading:'正在读取设置…', unavailable:'暂时无法读取设置。', readOnly:'这些设置为只读。', invalid:'配置格式有误，请检查听读的 setup 配置。',
         defaults:'默认服务', off:'关闭', allOff:'全部关闭', active:'项可用', providers:'服务商', add:'添加服务', edit:'编辑', editTitle:'编辑服务',
         save:'保存', saving:'正在保存…', cancel:'取消', remove:'移除服务', removeHint:'移除此服务并关闭对应默认项。已存密钥不会删除。', confirm:'确认移除',
@@ -59,7 +62,7 @@ window.__ModuleLoader__.load({
         preset:'预设', name:'显示名称', base:'基础地址', protocol:'协议', advanced:'高级设置', model:'模型 ID', auth:'鉴权', header:'请求头名称', route:'请求路径',
         encoding:'请求格式', file:'文件字段', text:'结果字段', pollRoute:'查询路径', statusPath:'状态字段', taskPath:'任务 ID 字段', success:'成功状态', failure:'失败状态',
         authNone:'无鉴权', authHeader:'自定义请求头', available:'提供的能力', assign:'设为默认服务', replace:'替换',
-        baseTip:'请仅使用可信服务。文件、问题和密钥将发送至此地址。仅本机回环地址可用 HTTP。改地址后请重新核对密钥。',
+        baseTip:'请仅使用可信服务。文件和密钥将发送至此地址。仅本机回环地址可用 HTTP。改地址后请重新核对密钥。',
         routeTip:'相对于基础地址的接口路径。不要填写密钥。', fileTip:'JSON 支持点分层级；表单和 Multipart 使用原始字段名。',
         textTip:'返回 JSON 中的文字路径，用点号分隔层级。', pollRouteTip:'异步任务查询路径，用 {task_id} 表示任务 ID。留空表示同步返回。',
         key:'API Key', keyTip:'保存在 DSH 凭据服务。留空保留当前密钥，修改地址、协议或请求路径会清空待保存的密钥。',
@@ -72,9 +75,11 @@ window.__ModuleLoader__.load({
         invalidHeader:'请使用合法的鉴权请求头名称。', missing:'请填写',
       };
       const en = {
-        ocr:'OCR', doc:'Document parsing', qa:'Visual Q&A', asr:'Transcription',
-        ocrTip:'Read text in images, screenshots and scans.', docTip:'Read document text and layout. Office tools still handle conversion, rendering and editing.',
-        qaTip:'Answer questions about visuals. Turning this off hides the question parameter.', asrTip:'Convert speech in audio files to text.',
+        recognition:'OCR', ocr:'Images', doc:'Documents', asr:'Transcription', byType:'By file type',
+        recognitionTip:'Choose one service for images and documents. Unsupported types turn off. Set each type separately in Advanced settings.',
+        asrTip:'Convert speech in audio files to text.', upload:'Files are uploaded to the selected service and may incur charges.',
+        keepImages:'Keep figures', keepImagesTip:'Keep figures when the service returns images or their locations. Otherwise, keep the text only.',
+        keepPages:'Keep page numbers', keepPagesTip:'Add page markers to paginated results.',
         loading:'Loading settings…', unavailable:'Settings unavailable.', readOnly:'Settings are read-only.', invalid:'Check the Intake setup configuration for invalid values.',
         defaults:'Default services', off:'Off', allOff:'Turn all off', active:'available', providers:'Providers', add:'Add service', edit:'Edit', editTitle:'Edit service',
         save:'Save', saving:'Saving…', cancel:'Cancel', remove:'Remove service', removeHint:'Remove this service and disable its defaults. Stored keys are not deleted.', confirm:'Confirm removal',
@@ -82,7 +87,7 @@ window.__ModuleLoader__.load({
         preset:'Preset', name:'Display name', base:'Base URL', protocol:'Protocol', advanced:'Advanced settings', model:'Model ID', auth:'Authentication', header:'Header name', route:'Request path',
         encoding:'Encoding', file:'File field', text:'Result field', pollRoute:'Poll path', statusPath:'Status field', taskPath:'Task ID field', success:'Success state', failure:'Failure state',
         authNone:'None', authHeader:'Custom header', available:'Capabilities', assign:'Use as default', replace:'Replaces',
-        baseTip:'Use a trusted service. Files, questions and the key go to this address. HTTP is for loopback only. Check your key after changing this address.',
+        baseTip:'Use a trusted service. Files and the key go to this address. HTTP is for loopback only. Check your key after changing this address.',
         routeTip:'Endpoint relative to the base URL. Do not include a key.', fileTip:'Use dotted paths for JSON or literal keys for forms and multipart.',
         textTip:'Dot-separated path to the text in the JSON response.', pollRouteTip:'Use {task_id} in the polling path. Leave blank for synchronous responses.',
         key:'API key', keyTip:'Stored in DSH credentials. Leave blank to keep the key. Changing the address, protocol or path clears unsaved input.',
@@ -149,14 +154,13 @@ window.__ModuleLoader__.load({
         }, [signature, credentials]);
         return s => s.auth === 'none' ? { status:'authNone' } : view?.signature === signature ? view.items[s.id] ?? { status:'keyUnavailable' } : { status:'loading' };
       }
-      function ModelPreview({ active, t, loading }) {
-        const def = definition(active);
+      function ModelPreview({ active, t, loading, keepImages }) {
+        const def = definition(active, { keepImages });
         const text = loading ? t('loading') : !def ? t('disabled') : [t('prompt'), def.prompt, '', 'intake', def.description, '',
           ...Object.entries(def.parameters).map(([name, spec]) => `${name}${spec.required ? ' (' + t('required') + ')' : ''}  ${spec.description}`)].join('\n');
         return h('details', null, h('summary', null, t('preview')), h('pre', { className:'di-preview' }, text));
       }
-      const supported = s => (s.id === 'legacy-audio' ? ['asr'] : s.id === 'legacy-document' ? ['ocr','doc','qa'] : presets.find(p => p.protocol === s.protocol)?.roles ?? roles)
-        .filter(r => !(s.protocol === 'custom' && s.encoding === 'binary' && r === 'qa'));
+      const supported = s => s.id === 'legacy-audio' ? ['asr'] : s.id === 'legacy-document' ? recognitionRoles : presets.find(p => p.protocol === s.protocol)?.roles ?? roles;
       function Editor({ initial, setup, credentials, revision, close, commit, busy, error, t, refresh }) {
         const modal = React.useRef(null), advanced = React.useRef(null), title = React.useId();
         const [draft, setDraft] = React.useState(initial.service);
@@ -265,8 +269,6 @@ window.__ModuleLoader__.load({
               key.writable === false && t('keyReadOnly'),
               key.stored && key.writable && check(t('keyRemove'),removeKey,setRemoveKey,{ disabled:busy || !!secret })),
             invalidKey && notice(t('keyInvalid')),
-            h('fieldset', { disabled:busy }, h('legend', null, t('available')),
-              h('div', { className:'di-wrap' }, ...available.map(r => check(t(r),draft.roles.includes(r),on => changeRole(r,on),{ name:'role-' + r })))),
             h('details', { ref:advanced }, h('summary', null, t('advanced')),
               field('base'),
               !isLegacy && select('protocol', [...new Set(presets.map(s => s.protocol))].map(p => option(p)), protocol => {
@@ -279,7 +281,9 @@ window.__ModuleLoader__.load({
               !['deepseek','baidu-ocr','baidu-task'].includes(draft.protocol) && field('model'),
               custom && select('encoding', [option('json','JSON'),option('multipart','Multipart'),option('form','URL encoded'),option('binary','Binary')]),
               custom && draft.encoding !== 'binary' && field('file'), custom && field('text'), custom && field('pollRoute'),
-              ...(custom && draft.pollRoute ? ['taskPath','statusPath','success','failure'].map(field) : [])),
+              ...(custom && draft.pollRoute ? ['taskPath','statusPath','success','failure'].map(field) : []),
+              available.length > 1 && h('fieldset', { disabled:busy }, h('legend', null, t('available')),
+                h('div', { className:'di-wrap' }, ...available.map(r => check(t(r),draft.roles.includes(r),on => changeRole(r,on),{ name:'role-' + r }))))),
             !!draft.roles.length && h('fieldset', { disabled:busy }, h('legend', null, t('assign')),
               ...roles.filter(r => draft.roles.includes(r)).map(r => {
                 const prior = setup.services.find(s => s.id === setup.defaults[r] && s.id !== draft.id);
@@ -293,6 +297,7 @@ window.__ModuleLoader__.load({
               h('button', { type:'submit', className:'di-primary', disabled:busy || invalidKey || !draft.roles.length || (!!token && key.status === 'loading') }, t(busy ? 'saving' : 'save')))));
       }
       function Panel({ form, snapshot, setup, credentials, t }) {
+        const advanced = React.useRef(null);
         const [editor, setEditor] = React.useState(null);
         const [error, setError] = React.useState('');
         const [busy, setBusy] = React.useState(false);
@@ -330,7 +335,7 @@ window.__ModuleLoader__.load({
           lock.current = true; setBusy(true); setError('');
           let failure = 'failed';
           try {
-            const value = JSON.stringify({ ...next, revision:crypto.randomUUID() });
+            const value = JSON.stringify({ ...setup, ...next, revision:crypto.randomUUID() });
             parseSetup({ setup:value });
             if (keyAction) {
               failure = 'keyFailed';
@@ -346,15 +351,50 @@ window.__ModuleLoader__.load({
           finally { if (keyAction) refresh(); lock.current = false; setBusy(false); }
         }
         function route(values) { return commit({ services, defaults:{ ...defaults, ...values } }, snapshot.revision); }
+        const candidates = services.filter(s => recognitionRoles.some(r => s.roles.includes(r)));
+        const common = candidates.find(s => recognitionRoles.every(r => defaults[r] === (s.roles.includes(r) ? s.id : '')));
+        const split = !common && !!(defaults.ocr || defaults.doc);
+        const activeCount = Number(!!(active.ocr || active.doc)) + Number(!!active.asr);
+        function serviceOption(s, showTypes = false) {
+          const types = recognitionRoles.filter(r => s.roles.includes(r));
+          const scope = showTypes && types.length === 1 ? ` (${t(types[0])})` : '';
+          const status = keyFor(s).status;
+          return option(s.id, s.name + scope + (configured(status) ? '' : ' · ' + t(status)));
+        }
+        function selectRole(r) {
+          return h('div', { className:'di-row', key:r }, label(t,r),
+            h('select', { name:r, className:'di-control', 'aria-label':t(r), value:defaults[r] || '', disabled,
+              onChange:e => route({ [r]:e.target.value }) }, option('',t('off')),
+              ...services.filter(s => s.roles.includes(r)).map(s => serviceOption(s))));
+        }
+        function selectRecognition(e) {
+          if (e.target.value === '@split') {
+            if (advanced.current) {
+              advanced.current.open = true;
+              advanced.current.querySelector('select')?.focus();
+            }
+            return;
+          }
+          const service = candidates.find(s => s.id === e.target.value);
+          return route(Object.fromEntries(recognitionRoles.map(r => [r, service?.roles.includes(r) ? service.id : ''])));
+        }
         return h('section', { className:'dsh-intake', 'aria-busy':busy },
           !snapshot.writable && h('div', { className:'di-note' }, t('readOnly')),
           h('div', { className:'di-bar' }, h('strong', null, t('defaults')),
-            h('small', { className:'di-end', role:'status' }, waiting ? t('loading') : `${Object.keys(active).length} / ${roles.length} ${t('active')}`),
+            h('small', { className:'di-end', role:'status' }, waiting ? t('loading') : `${activeCount} / 2 ${t('active')}`),
             button(t('allOff'), () => route(Object.fromEntries(roles.map(r => [r,'']))),{ name:'off', disabled:disabled || !roles.some(r => defaults[r]) })),
-          ...roles.map(r => h('div', { className:'di-row', key:r }, label(t,r),
-            h('select', { name:r, className:'di-control', 'aria-label':t(r), value:defaults[r] || '', disabled,
-              onChange:e => route({ [r]:e.target.value }) }, option('',t('off')),
-              ...services.filter(s => s.roles.includes(r)).map(s => option(s.id, s.name + (configured(keyFor(s).status) ? '' : ' · ' + t(keyFor(s).status))))))),
+          h('div', { className:'di-row' }, label(t,'recognition'),
+            h('select', { name:'recognition', className:'di-control', 'aria-label':t('recognition'),
+              value:split ? '@split' : common?.id ?? '', disabled, onChange:selectRecognition },
+              option('@split',t('byType')), option('',t('off')),
+              ...candidates.map(s => serviceOption(s,true)))),
+          selectRole('asr'),
+          h('small', null, t('upload')),
+          h('details', { ref:advanced }, h('summary', null, t('advanced')),
+            ...recognitionRoles.map(selectRole),
+            ...['keepImages','keepPages'].map(k => h('div', { className:'di-row', key:k }, label(t,k),
+              h('label', { className:'di-choice', style:{ minHeight:32 } }, h('input', { name:k, type:'checkbox', 'aria-label':t(k), disabled, checked:setup[k],
+                onChange:e => commit({ [k]:e.target.checked }, snapshot.revision) }))))),
           !editor && error && notice(t(error)),
           h('div', { className:'di-bar' }, h('strong', null, t('providers')),
             services.some(s => keyFor(s).status === 'keyUnavailable') && button(t('retry'),refresh),
@@ -363,7 +403,7 @@ window.__ModuleLoader__.load({
           ...services.map(s => h('div', { className:'di-provider', key:s.id },
             h('div', null, s.name, h('small', null, configured(keyFor(s).status) ? s.roles.map(r => t(r)).join(' / ') : t(keyFor(s).status))),
             button(t('edit'), () => open(s), { name:'edit-' + s.id, disabled, 'aria-label':t('edit') + ' ' + s.name }))),
-          h(ModelPreview, { t, active, loading:waiting }),
+          h(ModelPreview, { t, active, loading:waiting, keepImages:setup.keepImages }),
           editor && h(Editor, { initial:editor, setup, credentials, revision, close, commit, busy, error, t, refresh }));
       }
       function SettingsCard({ form, credentials, t }) {

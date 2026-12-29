@@ -2,6 +2,7 @@ import { parseSetup, refsFor } from './shared.js';
 import { audioType, createDeepSeekIntake, MIB } from './deepseek.js';
 import { parseBaiduTask } from './baidu-task.js';
 import { recognize } from './adapters.js';
+import { localize } from './images.js';
 
 function currentSettings(config) {
   const value = {};
@@ -33,45 +34,44 @@ export async function available(ctx, config) {
   await Promise.all(services.map(async service => {
     const roles = service.roles.filter(role => defaults[role] === service.id);
     if (!roles.length || !await credential(ctx, service, true).catch(() => false)) return;
-    for (const role of roles) active[role] = service;
+    for (const role of roles) active[role] = { ...service, keepImages: setup.keepImages, keepPages: setup.keepPages };
   }));
   return active;
 }
 
-function pageText(page, markdown) {
+function pageText(page, markdown, keepPages) {
   const title = `Page ${page.index + 1}${page.finish_reason === 'length' ? ' (incomplete: DeepSeek reached its recognition limit)' : ''}`;
   const text = page.text.replace(/<｜box｜>[\s\S]*?<｜\/box｜>/g, '').replace(/<｜\/?ref｜>/g, '').trim();
-  return `${markdown ? '## ' : ''}${title}\n\n${text || '(No text recognized.)'}`;
+  const heading = keepPages || page.finish_reason === 'length' ? `${markdown ? '## ' : ''}${title}\n\n` : '';
+  return heading + (text || '(No text recognized.)');
 }
 
-export async function processFiles(ctx, service, files, question, signal, request, markdown) {
+export async function processFiles(ctx, service, files, signal, request, markdown = true) {
   const key = service.auth === 'none' ? '' : await credential(ctx, service, false);
   if (key === undefined) throw Error('Set an API key for this address in Intake settings.');
   signal.throwIfAborted();
   const [file] = files;
-  if (service.protocol === 'baidu-task') return parseBaiduTask({ ...service, key }, file, signal, request);
-  if (service.protocol !== 'deepseek') {
-    if (service.protocol === 'paddle' && /\.pdf$/i.test(file.name)) {
-      return paddlePdf({ ...service, key }, file, signal, request);
-    }
-    return recognize({ ...service, key }, files, question, signal, request);
-  }
+  const settings = { ...service, key, keepImages: markdown && service.keepImages !== false, keepPages: service.keepPages !== false };
+  const result = service.protocol === 'deepseek' ? await deepseek(settings, file, signal, request, markdown)
+    : service.protocol === 'paddle' && /\.pdf$/i.test(file.name) ? await paddlePdf(settings, file, signal, request)
+    : service.protocol === 'baidu-task' ? await parseBaiduTask(settings, file, signal, request)
+    : await recognize(settings, files, signal, request);
+  if (service.role === 'asr') return result;
+  if (!markdown) result.text = result.text.replace(/^<!-- page: (\d+) -->$/gm, 'Page $1');
+  return localize(result, file, settings, signal, request);
+}
+
+async function deepseek(service, file, signal, request, markdown) {
+  const { key } = service;
   const api = createDeepSeekIntake({ key, baseUrl: service.base, request });
   if (service.role === 'asr') {
     if (file.bytes.length > 8 * MIB) throw Error('DeepSeek audio exceeds 8 MiB.');
     const transcript = await api.transcribe(file, audioType(file.bytes), signal);
     return { text: transcript.text || 'No speech was recognized.', status: `Audio duration: ${transcript.duration} ms.` };
   }
-  if (question) {
-    const answer = await api.visualQuestion(file, question, signal);
-    const notices = [];
-    if (answer.truncated) notices.push('[The model reached its output limit; this answer is incomplete.]');
-    if (!answer.cleaned) notices.push('[Temporary cloud file deletion could not be confirmed; its configured expiry is one hour.]');
-    return { text: answer.text, status: notices.join('\n') };
-  }
   const pages = await api.ocr(file, signal);
   const incomplete = pages.filter(page => page.finish_reason === 'length').map(page => page.index + 1);
-  const text = pages.map(page => pageText(page, markdown)).join('\n\n');
+  const text = pages.map(page => pageText(page, markdown, service.keepPages)).join('\n\n');
   const status = `OCR: ${pages.length} page(s).${incomplete.length ? ` Incomplete OCR on page(s): ${incomplete.join(', ')}.` : ''}`;
   return { text, status };
 }
@@ -83,7 +83,7 @@ async function paddlePdf(service, file, signal, request) {
   const pdf = await PDFDocument.load(file.bytes, { updateMetadata: false });
   const count = pdf.getPageCount();
   if (!count || count > 500) throw Error('Use a PDF of 1–500 pages for synchronous PaddleOCR.');
-  const results = [], warnings = [];
+  const results = [], warnings = [], images = [];
   for (let start = 0; start < count; start += 10) {
     signal.throwIfAborted();
     const length = Math.min(count - start, 10);
@@ -96,7 +96,8 @@ async function paddlePdf(service, file, signal, request) {
         for (const page of pages) chunk.addPage(page);
         part = { name: file.name, bytes: Buffer.from(await chunk.save()) };
       }
-      const result = await recognize(service, [part], undefined, signal, request);
+      const result = await recognize({ ...service, pageOffset: start }, [part], signal, request);
+      if (result.images) images.push(...result.images);
       if (result.pageCount !== length) warnings.push(`Pages ${range}: received ${result.pageCount} of ${length}.`);
       results.push(result.text);
     } catch (error) {
@@ -107,5 +108,6 @@ async function paddlePdf(service, file, signal, request) {
     }
   }
   const warning = warnings.length ? `[Incomplete PDF: ${warnings.join(' ')}]` : '';
-  return { text: [...results, warning].filter(Boolean).join('\n\n'), status: warning || `OCR: ${count} page(s).` };
+  return { text: [...results, warning].filter(Boolean).join('\n\n'), images,
+    status: warning || `OCR: ${count} page(s).` };
 }

@@ -7,12 +7,17 @@ import { apply, Config } from '../src/index.js';
 import { createServer } from 'node:http';
 import { audioType, createDeepSeekIntake } from '../src/deepseek.js';
 import { registerIntake } from '../src/tools.js';
-import { presets } from '../src/shared.js';
+import { parseSetup } from '../src/shared.js';
 import { normalizeApiBase, credentialRefFor, DEFAULT_API_BASE, OFFICIAL_KEY_REF } from '../src/connection.js';
 
 const wav = Buffer.from('524946462600000057415645666d74201000000001000100803e0000007d00000200100064617461020000000000', 'hex');
 const signal = new AbortController().signal;
 const config = () => ({ audioEnabled: { get: () => true }, documentEnabled: { get: () => true } });
+function withQA(apiBaseUrl) {
+  const setup = parseSetup({ apiBaseUrl });
+  setup.defaults.qa = 'legacy-document';
+  return JSON.stringify(setup);
+}
 const reply = body => Response.json(body);
 
 function host(live = []) {
@@ -32,12 +37,13 @@ async function fixture({ cfg = config(), replies = [], policy = { mode: 'workspa
     sandboxPolicy: { resolve: () => policy },
     credentials: { resolve: async ref => { refs.push(ref); return keys[ref] ? { value: keys[ref] } : undefined; } },
     fs: {
-      resolve: async (path, { cwd }) => path.startsWith('/') ? path : `${cwd}/${path}`,
+      resolve: async (path, { cwd }) => { const normalized = path.replaceAll('\\', '/'); return normalized.startsWith('/') ? normalized : `${cwd}/${normalized}`; },
       contains: (root, path) => path.startsWith(`${root}/`),
       stat: async path => path === existing ? {} : undefined,
       readBytes: async (target, s, cap) => { reads.push({ target, s, cap }); return bytes ?? (target.endsWith('.wav') ? wav : Buffer.from('%PDF-1.4')); },
       processPath: path => path,
       writeText: async (...args) => writes.push(args),
+      writeBytes: async (target, data, ...args) => writes.push({ target, data:Buffer.from(data), args }),
     },
   });
   await registerIntake(ctx, cfg, defineTool, { request: async (url, init) => {
@@ -54,6 +60,7 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 
 const page = (index, text, finish_reason = 'stop') => ({ index, text, finish_reason });
 const ocr = (...pages) => new Response('\n\n' + JSON.stringify({ pages, page_count: pages.length }));
+const assetSetup = () => JSON.stringify({ services: [{ id:'asset', name:'Asset fixture', protocol:'custom', base:'https://example.com', route:'/parse', model:'', auth:'none', header:'X-API-Key', encoding:'json', file:'file', text:'text', pollRoute:'', taskPath:'task_id', statusPath:'status', success:'success', failure:'failed', roles:['ocr'] }], defaults:{ ocr:'asset', doc:'', asr:'', qa:'' } });
 
 test('existing, new and resumed agents get only the current tool and its scoped guidance', async () => {
   const existing = {}, created = {}, resumed = {};
@@ -71,7 +78,7 @@ test('existing, new and resumed agents get only the current tool and its scoped 
   await apply(ctx, { audioEnabled: { get: () => flags.audioEnabled }, documentEnabled: { get: () => flags.documentEnabled } });
   assert.deepEqual(names(existing), ['intake']);
   const initial = ctx.tools.get('intake', existing);
-  assert.match(initial.guidance.text, /Intake.*native.*charges/);
+  assert.match(initial.guidance.text, /Intake provides OCR/);
   assert.doesNotMatch(initial.description, /audio/);
   live.push(created);
   ctx.emit('agent/created', { agent: created, source: 'startup' });
@@ -95,7 +102,7 @@ test('existing, new and resumed agents get only the current tool and its scoped 
   for (const agent of live) assert.deepEqual(names(agent), []);
   assert.deepEqual(ctx.tools.getAll(), []);
   await update({ audioEnabled: true, documentEnabled: true });
-  assert.match(ctx.tools.get('intake').description, /images.*documents.*questions.*audio/);
+  assert.equal(ctx.tools.get('intake').description, 'Extract text from documents, recognize text in images, or transcribe audio.');
   for (const agent of live) assert.deepEqual(names(agent), ['intake']);
 
   // A direct Loader update also works in a host without Settings.
@@ -111,7 +118,9 @@ test('legacy settings default on and stale calls after disabling are rejected be
   assert.equal(defaults.documentEnabled.get(), true);
   let audioEnabled = true, documentEnabled = true;
   const f = await fixture({ cfg: { audioEnabled: { get: () => audioEnabled }, documentEnabled: { get: () => documentEnabled } } });
-  assert.deepEqual(Object.keys(f.tool.parameters.properties), ['path', 'question', 'output_path']);
+  assert.deepEqual(Object.keys(f.tool.parameters.properties), ['path', 'output_path']);
+  await assert.rejects(f.run({ path: 'a.png', question: 'Describe it.' }), /disabled|question/);
+  assert.equal(f.requests.length, 0);
   assert.doesNotMatch(f.tool.description, /\p{Script=Han}/u);
   audioEnabled = false;
   await assert.rejects(f.run({ path: 'audio.wav' }), /disabled/);
@@ -159,36 +168,8 @@ test('empty, unsupported and malformed input never writes or uploads', async () 
   for (const path of [[], ['a.pdf', ' '], [null], {}, 'a.exe', 'book.xls', 'file.txt', ['a.txt', 'b.ofd']]) {
     await assert.rejects(f.run({ path, output_path: 'x.md' }));
   }
-  await assert.rejects(f.run({ path: 'a.wav', question: 'what?' }), /cannot use audio/);
+  await assert.rejects(f.run({ path: 'a.wav', question: 'what?' }), /recognizes files only/);
   assert.deepEqual([f.requests.length, f.writes.length, f.reads.length], [0, 0, 0]);
-});
-
-test('a vision-only route requires a question and combines images into one answer for export', async () => {
-  const service = { ...presets.find(s => s.protocol === 'openai-vision'), id: 'vision', auth: 'none' };
-  const cfg = { setup: JSON.stringify({ services: [service], defaults: { qa: service.id } }) };
-  const f = await fixture({ cfg, keys: {}, bytes: Buffer.from('89504e470d0a1a0a', 'hex'),
-    replies: [reply({ choices: [{ message: { content: 'A joint answer' } }] })] });
-  assert.deepEqual(f.tool.parameters.required, ['path', 'question']);
-  assert.equal(f.tool.description, 'Answer visual questions.');
-  await assert.rejects(f.run({ path: 'a.png' }), /question/);
-  const message = await f.run({ path: ['first.png', 'second'], question: 'Compare these.', output_path: 'report.txt' });
-  assert.equal(f.requests.length, 1);
-  const content = JSON.parse(f.requests[0].body).messages.at(-1).content;
-  assert.deepEqual(content.map(c => c.type), ['image_url', 'image_url', 'text']);
-  assert.equal(content[2].text, 'Compare these.');
-  assert.match(message, /Processed 2\/2/);
-  assert.match(f.writes[0][1], /first.png, 2\. second\n\nA joint answer/);
-});
-
-test('DeepSeek visual answer exports text without losing warnings, and failed writes preserve the result', async () => {
-  const replies = () => [reply({ id: 'file-test' }), reply({ content: [{ type: 'text', text: 'answer' }], stop_reason: 'max_tokens' }), reply({ deleted: false })];
-  const f = await fixture({ replies: [...replies(), ...replies()] });
-  const args = { path: 'slides.pptx', question: 'What changed?', output_path: 'answer.md' };
-  const message = await f.run(args);
-  assert.match(message, /incomplete[\s\S]*deletion[\s\S]*Saved result/);
-  assert.equal(f.writes[0][1], 'answer\n');
-  f.ctx.fs.writeText = async () => { throw Error('disk full'); };
-  assert.match(await f.run(args), /disk full[\s\S]*incomplete[\s\S]*answer$/);
 });
 
 test('ASR sends a typed multipart audio file, returns duration, rejects non-audio and cancellation', async () => {
@@ -208,7 +189,7 @@ test('ASR sends a typed multipart audio file, returns duration, rejects non-audi
 
 test('OCR defaults to text, sorts pages, preserves recognized content and marks partial pages', async () => {
   const f = await fixture({ replies: [ocr(page(1, '第二页', 'length'), page(0, '<｜ref｜>标题<｜/ref｜><｜box｜>[[0,0,10,10]]<｜/box｜>'))] });
-  const text = await f.run({ path: 'report.pdf', mode: '', output_path: '', question: '' });
+  const text = await f.run({ path: 'report.pdf', output_path: '' });
   assert.match(text, /Incomplete OCR on page\(s\): 2\.[\s\S]*Page 1[\s\S]*标题[\s\S]*Page 2[\s\S]*第二页/);
   assert.doesNotMatch(text, /ref｜|box｜/);
   assert.deepEqual(f.requests.map(r => r.url), ['/v1/tools/ocr']);
@@ -217,14 +198,11 @@ test('OCR defaults to text, sorts pages, preserves recognized content and marks 
 });
 
 test('OCR exports full text without overwriting, and rejects invalid or unwritable paths before billing', async () => {
-  const f = await fixture({ existing: '/work/existing.md', replies: [ocr(page(0, 'A'.repeat(20_000)), page(1, 'end', 'length'))] });
+  const f = await fixture({ cfg: { setup: withQA() }, existing: '/work/existing.md', replies: [ocr(page(0, 'A'.repeat(20_000)), page(1, 'end', 'length'))] });
   for (const [path, reason] of [['existing.md', /already exists/], ['/other/out.md', /writable workspace/], ['out.pdf', /Use a .md or .txt/]]) {
     await assert.rejects(f.run({ path: 'doc.pdf', output_path: path }), reason);
   }
-  await assert.rejects(f.run({ path: 'doc.pdf', mode: ' ' }), /mode/);
-  await assert.rejects(f.run({ path: 'doc.pdf', mode: 'visual_qa', question: '' }), /nonblank question/);
-  await assert.rejects(f.run({ path: 'doc.pdf', mode: 'text', question: 'Surplus' }), /Omit question/);
-  for (const question of ['  ', 'x'.repeat(12001)]) await assert.rejects(f.run({ path: 'doc.pdf', question }), /nonblank/);
+  await assert.rejects(f.run({ path: 'doc.pdf', mode: ' ' }), /recognizes files only/);
   const readonly = await fixture({ policy: { mode: 'read-only' } });
   await assert.rejects(readonly.run({ path: 'doc.pdf', output_path: 'out.txt' }), /does not permit/);
   assert.equal(f.requests.length, 0);
@@ -241,6 +219,29 @@ test('OCR preserves full results without a spill backend and handles errors in H
   assert.ok(text.endsWith('a'.repeat(20_000)));
 });
 
+test('returned Markdown images are saved beside an explicit export and localized', async () => {
+  const png = Buffer.from('89504e470d0a1a0a', 'hex');
+  const f = await fixture({ cfg:{ setup:assetSetup() }, replies:[reply({ text:'before ![figure](https://example.com/figure.png) after' }), new Response(png)] });
+  const message = await f.run({ path:'page.png', output_path:'result.md' });
+  assert.match(message, /Saved 1 image asset\(s\)/);
+  const bytes = f.writes.find(item => item && item.data);
+  assert.ok(bytes && bytes.target.includes('result.assets'));
+  assert.deepEqual(bytes.data, png);
+  const text = f.writes.find(item => Array.isArray(item) && typeof item[1] === 'string')?.[1];
+  assert.match(text, /!\[figure\]\(result\.assets[\\/]p1-[\w-]+\.png\)/);
+});
+
+test('asset write failure keeps recognized text and reports the missing image', async () => {
+  const png = Buffer.from('89504e470d0a1a0a', 'hex');
+  const f = await fixture({ cfg:{ setup:assetSetup() }, replies:[reply({ text:'before ![figure](https://example.com/figure.png) after' }), new Response(png)] });
+  f.ctx.fs.writeBytes = async () => { throw Error('asset disk full'); };
+  const message = await f.run({ path:'page.png', output_path:'result.md' });
+  assert.match(message, /Some returned images could not be saved; the text was preserved/);
+  const text = f.writes.find(item => Array.isArray(item) && typeof item[1] === 'string')?.[1];
+  assert.match(text, /figure \[image unavailable\]/);
+  assert.doesNotMatch(text, /intake-asset:/);
+});
+
 test('long OCR is retrievable from session storage without another upload', async () => {
   const full = '文'.repeat(20_000) + '末页';
   const f = await fixture({ replies: [ocr(page(0, full)), ocr(page(0, full))] });
@@ -250,36 +251,14 @@ test('long OCR is retrievable from session storage without another upload', asyn
     saved = input;
     return { locator: 'store:1', retrievalHint: 'Read by key.' };
   } };
-  const text = await f.tool.execute({ path: 'a.pdf', mode: 'text' }, exec);
+  const text = await f.tool.execute({ path: 'a.pdf' }, exec);
   assert.match(text, /store:1.*Read by key/);
   assert.ok(text.length < 16_200);
   assert.equal(saved.owner.sessionId, 's1');
-  assert.equal(saved.content, `Page 1\n\n${full}`);
+  assert.equal(saved.content, `## Page 1\n\n${full}`);
   assert.equal(f.requests.length, 1);
   f.ctx.spillStore.saveText = async () => { throw new Error('disk full'); };
   assert.ok((await f.tool.execute({ path: 'a.pdf' }, exec)).endsWith(full));
-});
-
-test('visual Q&A uploads once with expiry, asks only the stated question, and removes its upload', async () => {
-  const f = await fixture({ replies: [reply({ id: 'file-api-test' }), reply({ content: [{ type: 'text', text: '图中销量增加。' }], stop_reason: 'end_turn' }), reply({ deleted: true })] });
-  assert.equal(await f.run({ path: 'slides.pptx', question: '销量上升了吗？' }), '图中销量增加。');
-  assert.deepEqual(f.requests.map(r => r.url), ['/files', '/anthropic/v1/messages', '/files/file-api-test']);
-  const [upload, ask, cleanup] = f.requests;
-  assert.deepEqual([...upload.body.keys()], ['purpose', 'expires_after[anchor]', 'expires_after[seconds]', 'file']);
-  assert.equal(upload.body.get('purpose'), 'rich_layout_recognition');
-  assert.equal(upload.body.get('expires_after[seconds]'), '3600');
-  assert.equal(ask.headers['anthropic-beta'], 'files-api-2025-04-14');
-  assert.deepEqual(JSON.parse(ask.body).messages[0].content, [
-    { type: 'document', source: { type: 'file', file_id: 'file-api-test' } },
-    { type: 'text', text: '销量上升了吗？' },
-  ]);
-  assert.equal(cleanup.method, 'DELETE');
-});
-
-test('visual Q&A cleans up even when the model request fails', async () => {
-  const f = await fixture({ replies: [reply({ id: 'file-api-test' }), Response.json({ error: { message: 'fixture-key failed' } }, { status: 503 }), reply({ deleted: true })] });
-  await assert.rejects(f.run({ path: 'slides.pptx', mode: 'visual_qa', question: 'what happened?' }), /\[redacted\] failed/);
-  assert.equal(f.requests[2].method, 'DELETE');
 });
 
 test('base URL normalizes consistently and rejects insecure or endpoint-shaped input', () => {
@@ -305,29 +284,6 @@ test('official requests prefer Intake credentials and otherwise use the shared k
   const keyRef = credentialRefFor(DEFAULT_API_BASE, 'audio');
   assert.ok(f.refs.includes(keyRef) && f.refs.includes(OFFICIAL_KEY_REF) && f.refs.includes('DEEPSEEK_API_KEY'));
   assert.deepEqual(f.requests.map(r => r.headers.authorization), ['Bearer intake-key', 'Bearer shared-key']);
-});
-
-test('custom requests isolate keys by normalized URL and pin one address through visual upload, query and cleanup', async () => {
-  const first = 'https://gateway.example/a';
-  const second = 'https://gateway.example/b';
-  const firstRef = credentialRefFor(first);
-  assert.match(firstRef, /^DSH_INTAKE_CUSTOM_[A-F0-9]{32}_API_KEY$/);
-  assert.notEqual(credentialRefFor(second), firstRef);
-  let base = first + '/';
-  const f = await fixture({
-    cfg: { ...config(), apiBaseUrl: { get: () => base } },
-    keys: { DEEPSEEK_API_KEY: 'shared-key', [OFFICIAL_KEY_REF]: 'intake-key', [firstRef]: 'gateway-only' },
-    replies: [() => { base = second; return reply({ id: 'file-api-test' }); }, reply({ content: [{ type: 'text', text: 'answer' }] }), reply({ deleted: true })],
-  });
-  await f.run({ path: 'a.pdf', mode: 'visual_qa', question: 'Describe the graph.' });
-  assert.deepEqual(f.requests.map(r => r.fullUrl), [`${first}/files`, `${first}/anthropic/v1/messages`, `${first}/files/file-api-test`]);
-  assert.ok(f.requests.every(r => r.redirect === 'error' && r.headers.authorization === 'Bearer gateway-only'));
-  assert.equal(f.requests[1].headers['x-api-key'], 'gateway-only');
-  await assert.rejects(f.run({ path: 'a.wav' }), /disabled/);
-  for (const ref of [credentialRefFor(first, 'document'), firstRef, credentialRefFor(second, 'audio'), credentialRefFor(second)]) assert.ok(f.refs.includes(ref));
-  assert.ok(!f.refs.includes('DEEPSEEK_API_KEY'));
-  assert.equal(f.requests.length, 3);
-  assert.equal(f.reads.length, 1);
 });
 
 test('audio and document addresses and keys are independent, even at the same gateway', async () => {

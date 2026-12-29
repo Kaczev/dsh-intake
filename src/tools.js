@@ -1,4 +1,5 @@
 import { basename, extname } from 'node:path';
+import { materializeAssets } from './output.js';
 import { isDeepStrictEqual } from 'node:util';
 import { MIB } from './deepseek.js';
 import { available, processFiles } from './runtime.js';
@@ -37,24 +38,20 @@ function detect(bytes) {
   throw new Error('Unknown attachment format. Supply the file with its original extension.');
 }
 
-function route(extension, question) {
+function route(extension) {
   if (/^\.(wav|ogg|oga|opus|mp3|mp4|mpeg|mpga|aac|m4a|flac|webm|wma|amr)$/.test(extension)) {
-    if (question) throw new Error('Visual questions cannot use audio.');
     return 'asr';
   }
-  if (/^\.(png|jpg|jpeg|webp|gif|bmp|tiff?|heic|heif|avif)$/.test(extension)) return question ? 'qa' : 'ocr';
-  if (/^\.(pdf|docx?|pptx?|xlsx?|ofd|wps|txt)$/.test(extension)) return question ? 'qa' : 'doc';
+  if (/^\.(png|jpg|jpeg|webp|gif|bmp|tiff?|heic|heif|avif)$/.test(extension)) return 'ocr';
+  if (/^\.(pdf|docx?|pptx?|xlsx?|ofd|wps|txt)$/.test(extension)) return 'doc';
   throw new Error(`Unsupported file type: ${extension}.`);
 }
 
 function normalize(args) {
   if (!args || typeof args !== 'object' || Array.isArray(args)) return args;
-  const { mode, ...rest } = args;
-  for (const field of ['question', 'output_path']) if (rest[field] === '') delete rest[field];
-  // Accept explicit modes from older sessions without advertising them.
-  if (mode === 'text' && rest.question !== undefined) throw new Error('Omit question in text mode.');
-  if (mode === 'visual_qa' && rest.question === undefined) throw new Error('Visual Q&A needs a nonblank question.');
-  if (![undefined, '', 'text', 'visual_qa'].includes(mode)) throw new Error('Invalid document mode.');
+  if (Object.hasOwn(args, 'question') || Object.hasOwn(args, 'mode')) throw new Error('Intake recognizes files only; omit question and mode.');
+  const rest = { ...args };
+  if (rest.output_path === '') delete rest.output_path;
   return rest;
 }
 
@@ -66,7 +63,7 @@ async function preview(ctx, exec, text) {
       const ref = await store.saveText({
         owner: { sessionId: exec.agent.session.id },
         source: { kind: 'tool', toolName: exec.name, callId: exec.callId, label: 'Intake' },
-        suggestedName: 'intake.txt', content: text,
+        suggestedName: 'intake.md', content: text,
       });
       return `[Full result: ${ref.locator}. ${ref.retrievalHint}]\n\n${text.slice(0, PREVIEW)}`;
     } catch {
@@ -77,10 +74,10 @@ async function preview(ctx, exec, text) {
 }
 
 async function destination(ctx, exec, resolve, path) {
-  if (path === undefined) return {};
+  const policy = ctx.sandboxPolicy.resolve({ session: exec.agent?.session });
+  if (path === undefined) return { policy, markdown: true };
   const suffix = extname(path).toLowerCase();
   if (!['.md', '.txt'].includes(suffix)) throw new Error('Use a .md or .txt output path.');
-  const policy = ctx.sandboxPolicy.resolve({ session: exec.agent?.session });
   if (policy.mode === 'read-only') throw new Error('The current file policy does not permit export. Omit output_path to read without writing.');
   const out = await resolve(path);
   if (policy.mode === 'workspace-write') {
@@ -97,24 +94,18 @@ async function execute(ctx, config, request, admitted, args, exec) {
   signal.throwIfAborted();
   const paths = Array.isArray(args.path) ? args.path : [args.path];
   if (!paths.length || paths.some(path => !path.trim())) throw new Error('Supply at least one nonblank file path.');
-  const question = args.question?.trim();
-  if (args.question !== undefined && (!question || args.question.length > 12_000)) {
-    throw new Error('Visual Q&A needs a nonblank question of at most 12,000 characters.');
-  }
   const cwd = exec.agent ? ctx.workingDirectory.get(exec.agent.session) : ctx.workingDirectory.defaultDirectory;
   const resolve = path => ctx.fs.resolve(path, { cwd, signal });
   const { out, policy, markdown } = await destination(ctx, exec, resolve, args.output_path);
   const active = await available(ctx, config);
-  const joint = question && active.qa?.protocol === 'openai-vision' && paths.length > 1;
-  const files = [], indices = [], entries = [];
-  let remaining = INPUT_LIMIT;
+  const entries = [];
   const failure = (index, error) => {
     signal.throwIfAborted();
     if (paths.length === 1) throw error;
     entries[index] = { error: error.message || String(error) };
   };
   const serviceFor = extension => {
-    const role = route(extension, question);
+    const role = route(extension);
     const service = active[role];
     if (!service) throw new Error(`Intake ${role} is disabled or not configured.`);
     if (!isDeepStrictEqual(service, admitted[role])) throw new Error('Intake settings changed. Use the current tool definition.');
@@ -128,8 +119,7 @@ async function execute(ctx, config, request, admitted, args, exec) {
     try {
       const suffix = extname(path).toLowerCase();
       const known = suffix && serviceFor(suffix);
-      const cap = known?.protocol === 'deepseek' && known.role === 'asr' ? 8 * MIB : remaining;
-      if (cap <= 0) throw new Error('Combined images exceed 100 MiB.');
+      const cap = known?.protocol === 'deepseek' && known.role === 'asr' ? 8 * MIB : INPUT_LIMIT;
       const bytes = await ctx.fs.readBytes(await resolve(path), signal, cap);
       if (!bytes.length) throw new Error('The input file is empty.');
       const extension = suffix || detect(bytes);
@@ -137,36 +127,28 @@ async function execute(ctx, config, request, admitted, args, exec) {
       if (service.protocol === 'deepseek' && service.role === 'asr' && bytes.length > 8 * MIB) throw new Error('Audio exceeds 8 MiB.');
       const file = { name: basename(path) + (suffix ? '' : extension), bytes };
       signal.throwIfAborted();
-      if (joint) {
-        if (!/^\.(png|jpe?g|webp|gif)$/.test(extension)) throw new Error('This vision service requires PNG, JPEG, WebP or GIF images.');
-        remaining -= bytes.length;
-        files.push(file);
-        indices.push(index);
-      } else {
-        entries[index] = await processFiles(ctx, service, [file], question, signal, request, markdown);
-      }
+      entries[index] = await processFiles(ctx, service, [file], signal, request, markdown);
     } catch (error) { failure(index, error); }
   }
-  if (files.length) {
-    signal.throwIfAborted();
-    try {
-      const answer = await processFiles(ctx, { ...active.qa, role: 'qa' }, files, question, signal, request, markdown);
-      entries[indices[0]] = { ...answer, indices };
-    } catch (error) { for (const i of indices) failure(i, error); }
-  }
   signal.throwIfAborted();
-  const summaries = [], blocks = [];
+  const summaries = [], blocks = [], assets = [];
   let successes = 0;
-  entries.forEach(({ text, status, error, indices: group = null }, i) => {
-    const names = (group || [i]).map(j => `${j + 1}. ${basename(paths[j])}`).join(', ');
+  entries.forEach(({ text, status, error, assets: figures = [] }, i) => {
+    const names = `${i + 1}. ${basename(paths[i])}`;
     const detail = error ? `Failed: ${error}` : status;
     if (detail) summaries.push(paths.length === 1 ? detail : `${names}: ${detail}`);
-    if (!error) successes += group?.length ?? 1;
+    if (!error) {
+      successes++;
+      assets.push(...figures);
+    }
     const header = paths.length === 1 ? '' : `${markdown ? '# ' : ''}${names}\n\n`;
     blocks.push(header + (error ? detail : text));
   });
   if (!successes) throw new Error(summaries.join('\n'));
-  const body = blocks.join('\n\n');
+  let body = blocks.join('\n\n');
+  const materialized = await materializeAssets(ctx, exec, body, assets, out, policy, resolve);
+  body = materialized.text;
+  if (materialized.notice) summaries.push(materialized.notice);
   if (paths.length > 1) summaries.unshift(`Processed ${successes}/${paths.length} files.`);
   if (out) {
     const target = ctx.fs.processPath(out);

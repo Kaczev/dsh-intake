@@ -1,7 +1,7 @@
 {
   "name": "dsh-intake",
-  "version": "0.4.0",
-  "description": "Batch OCR, document parsing, visual Q&A and transcription for DeepSeek Harness.",
+  "version": "0.5.0",
+  "description": "Batch OCR and speech transcription with local Markdown and figure export for DeepSeek Harness.",
   "license": "MIT",
   "author": "Kaczev",
   "homepage": "https://github.com/Kaczev/dsh-intake#readme",
@@ -50,7 +50,10 @@
   "dependencies": {
     "@deepseek-ai/dsh-tools": "0.3.0-rc.1",
     "@deepseek-ai/schemastery": "~3.20.0",
-    "pdf-lib": "1.17.1"
+    "@hyzyla/pdfium": "3.0.1",
+    "jpeg-js": "0.4.4",
+    "pdf-lib": "1.17.1",
+    "pngjs": "7.0.0"
   },
   "dsh": {
     "bundle": {

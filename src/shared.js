@@ -1,6 +1,6 @@
 // Pure definitions shared by the host and the Web settings factory.
 const intakeOfficial = 'https://api.deepseek.com';
-const intakeRoles = ['ocr', 'doc', 'qa', 'asr'];
+const intakeRoles = ['ocr', 'doc', 'asr'];
 const aipBase = 'https://aip.baidubce.com';
 const paddleBase = 'https://qianfan.baidubce.com';
 const openaiBase = 'https://api.openai.com/v1';
@@ -18,7 +18,7 @@ export const presets = [
   preset('Qianfan · PP-StructureV3', 'paddle', paddleBase, '/v2/ocr/paddleocr', 'pp-structurev3', ['ocr', 'doc']),
   preset('Baidu · PaddleOCR-VL (async)', 'baidu-task', aipBase, '/rest/2.0/brain/online/v2/paddle-vl-parser/task', '', ['ocr', 'doc']),
   preset('Mistral OCR', 'mistral', 'https://api.mistral.ai/v1', '/ocr', 'mistral-ocr-latest', ['ocr', 'doc']),
-  preset('OpenAI · Vision', 'openai-vision', openaiBase, '/chat/completions', 'gpt-4o-mini', ['ocr', 'qa']),
+  preset('OpenAI · OCR', 'openai-vision', openaiBase, '/chat/completions', 'gpt-4o-mini', ['ocr']),
   preset('OpenAI · Whisper', 'whisper', openaiBase, '/audio/transcriptions', 'whisper-1', ['asr']),
   preset('Groq · Whisper', 'whisper', 'https://api.groq.com/openai/v1', '/audio/transcriptions', 'whisper-large-v3-turbo', ['asr']),
   preset('Custom HTTP', 'custom', 'http://localhost:8000', '/parse', '', intakeRoles),
@@ -52,7 +52,6 @@ export function normalizeService(input) {
   if (!['bearer', 'header', 'none'].includes(s.auth) || (s.auth === 'header' && (!/^[a-z][\w-]*$/i.test(s.header) || /^(host|content-.*|connection|cookie|transfer-encoding|proxy-.*)$/i.test(s.header)))) throw Error('Invalid authentication header.');
   if (s.protocol === 'custom') {
     if (!['json', 'multipart', 'form', 'binary'].includes(s.encoding) || !s.text || (s.encoding !== 'binary' && !s.file)) throw Error('Check the custom file and result fields.');
-    if (s.encoding === 'binary' && s.roles.includes('qa')) throw Error('Binary uploads cannot include a question.');
     if (s.pollRoute && (!intakeRoute(s.pollRoute) || !s.pollRoute.includes('{task_id}') || !s.taskPath || !s.statusPath || !s.success || !s.failure || s.success === s.failure)) throw Error('Check the polling path and task fields.');
   }
   return s;
@@ -65,20 +64,27 @@ export function parseSetup(value, skipInvalid = false) {
   if (value.setup?.trim()) {
     const data = JSON.parse(value.setup);
     if (!Array.isArray(data?.services) || !data.defaults || typeof data.defaults !== 'object') throw Error('Invalid Intake setup.');
-    const services = data.services.map(checked).filter(Boolean);
+    // Retain the connection and credential identity, never repurpose a saved QA default.
+    const services = data.services.map(s => {
+      if (!Array.isArray(s?.roles) || !s.roles.includes('qa')) return checked(s);
+      const roles = s.roles.filter(r => r !== 'qa');
+      const name = s.id === 'legacy-document' && s.name === 'DeepSeek · OCR / QA' ? 'DeepSeek · OCR' : s.name;
+      return checked({ ...s, name, roles: roles.length ? roles : ['ocr'] });
+    }).filter(Boolean);
     if (new Set(services.map(s => s.id)).size !== services.length) throw Error('Duplicate service ID.');
-    return { services, defaults: Object.fromEntries(intakeRoles.map(k => [k, data.defaults[k] || ''])) };
+    return { services, defaults: Object.fromEntries(intakeRoles.map(k => [k, data.defaults[k] || ''])),
+      keepImages: data.keepImages !== false, keepPages: data.keepPages !== false };
   }
   const defaults = {};
   const services = ['document', 'audio'].map(kind => {
     const id = 'legacy-' + kind;
-    const roles = kind === 'audio' ? ['asr'] : ['ocr', 'doc', 'qa'];
+    const roles = kind === 'audio' ? ['asr'] : ['ocr', 'doc'];
     const explicit = value[kind + 'ApiBaseUrl']?.trim();
     for (const role of roles) defaults[role] = value[kind + 'Enabled'] === false ? '' : id;
-    return checked({ ...presets[0], name: 'DeepSeek · ' + (kind === 'audio' ? 'ASR' : 'OCR / QA'),
+    return checked({ ...presets[0], name: 'DeepSeek · ' + (kind === 'audio' ? 'ASR' : 'OCR'),
       id, roles, base: explicit || value.apiBaseUrl?.trim() || intakeOfficial, inheritLegacy: !explicit });
   });
-  return { services: services.filter(Boolean), defaults };
+  return { services: services.filter(Boolean), defaults, keepImages: true, keepPages: true };
 }
 async function intakeDigest(text) {
   const data = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
@@ -96,17 +102,22 @@ export async function refsFor(s) {
   const address = JSON.stringify([s.id, s.protocol, s.base, s.route]);
   return { own: `DSH_INTAKE_SERVICE_${await intakeDigest(address)}_API_KEY` };
 }
-export function definition(active) {
-  const actions = ['extract text from images', 'parse documents', 'answer visual questions', 'transcribe audio'].filter((_, i) => active[intakeRoles[i]]);
-  if (!actions.length) return null;
-  const sentence = new Intl.ListFormat('en', { type: 'disjunction' }).format(actions);
+export function definition(active, options = {}) {
+  const { ocr, doc, asr } = active;
+  if (!ocr && !doc && !asr) return null;
+  const figures = (options.keepImages ?? doc?.keepImages ?? true) && ['mistral', 'paddle', 'baidu-task'].includes(doc?.protocol);
+  const sources = [ocr && 'images', doc && 'documents'].filter(Boolean).join(' or ');
+  const capabilities = [sources && 'OCR', asr && 'speech transcription'].filter(Boolean).join(' and ');
+  const use = [sources && `extract text from ${sources}`, asr && 'transcribe audio'].filter(Boolean).join(asr && doc && ocr ? ', or ' : ' or ');
+  const sentence = new Intl.ListFormat('en', { type: 'disjunction' }).format([
+    doc && `extract text${figures ? ' and figures' : ''} from documents`, ocr && 'recognize text in images', asr && 'transcribe audio',
+  ].filter(Boolean));
   return {
-    prompt: 'Intake supplements native file reading with recognition services. Use it for information not directly accessible through native tools. Files are sent to the configured service and may incur charges.',
+    prompt: `Intake provides ${capabilities}. Use it to ${use}.`,
     description: sentence[0].toUpperCase() + sentence.slice(1) + '.',
     parameters: {
       path: { oneOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }], required: true, description: 'Local file or files, in order.' },
-      ...(active.qa && { question: { type: 'string', ...(actions.length === 1 && { required: true }), description: 'Visual question.' } }),
-      output_path: { type: 'string', description: 'New .md or .txt file for the result.' },
+      output_path: { type: 'string', description: 'Destination for Markdown or plain text.' },
     },
   };
 }
